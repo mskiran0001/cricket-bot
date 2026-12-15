@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.8
+// @version      11.9
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1446,9 +1446,13 @@ function crexMatchRows(docs, cps) {
           (sc.bowl && sc.bowl.length ? `<br>bowlers' overs left: ${sc.bowl.filter(b => b.left > 0).sort((a, b) => b.wkts - a.wkts || a.runs / Math.max(a.overs, 1) - b.runs / Math.max(b.overs, 1)).map(b => `${b.name} ${b.leftTxt} (${b.wkts}-${b.runs})`).join(', ') || 'none'}` : '') + '</div>'; }
       // never back the much weaker side: if team strength (recent results + head-to-head) gives it under 25%, a good position is not enough — the market is pricing the gap
       { const bm = html.match(/BACK ([^@<]+?) @ ([\d.]+)/);
+        if (bm && (/^(null|undefined)$/i.test(bm[1].trim()) || bm[1].trim().length < 3)) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, '<b>skip (team name not read: no call)</b>'); }
         if (bm && WC && WC.strength) { const nb = norm(bm[1]).replace(/ (w|women)$/, ''), nt = norm(WC.team); const backBat = nb.includes(nt) || nt.includes(nb.split(' ')[0]);
           const pr = backBat ? WC.strength.prior : 1 - WC.strength.prior;
-          if (pr < 0.25) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, `<b>skip (${bm[1].trim()} is the much weaker side: ${Math.round(pr * 100)}% on team strength — no back bet)</b>`); } } }
+          // YOUR RULE: back a big price only when BOTH sides are strong and close (then lock for profit either way); never on a mismatch, never all-in-and-leave
+          const fr = x => x && x.n ? x.w / x.n : 0.5, bothStrong = fr(WC.strength.formA) >= 0.45 && fr(WC.strength.formB) >= 0.45 && pr >= 0.35 && pr <= 0.65;
+          if (pr < 0.25) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, `<b>skip (${bm[1].trim()} is the much weaker side: ${Math.round(pr * 100)}% on team strength — no back bet)</b>`); }
+          else if (!bothStrong) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, `<b>skip (not two strong, evenly matched sides: ${WC.strength.txt.replace(/^strength: /, '')} — back-and-lock only when both are strong)</b>`); } } }
       const mt = call.match(/ALL-IN OK (?:SWING |BACK )?(?:BACK )?(.+?)(?: @|$)/), mOdds = (call.match(/@ ([\d.]+)/) || [])[1];
       const mt2 = !mt ? call.match(/GOOD BET BACK (.+?) @/) : null;
       const mb = (call.startsWith('ALL-IN OK') || call.startsWith('GOOD BET')) && !/LAY/.test(call) ? { tier: call.startsWith('GOOD') ? 'good' : 'all-in', pk: st.pk, type: 'match', label: 'match: back ' + (longO && /SWING/.test(call) ? longO.team : (mt && mt[1]) || (mt2 && mt2[1])), team: longO && /SWING/.test(call) ? longO.team : (mt && mt[1]) || (mt2 && mt2[1]), odds: +(mOdds || (longO && longO.back) || 0), lockAt: longO && /SWING/.test(call) ? longO.back / 2 : null } : null;
