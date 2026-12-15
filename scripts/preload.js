@@ -863,7 +863,10 @@ function crexMatchRows(docs, cps) {
     G.daily_done = ''; G.daily_lock = '0';
     const cnt = () => { let n = 0; for (const k in T.P) if (T.P[k].X) n += T.P[k].X.r.length; return n; }, before = cnt();
     let finished = false;
-    try { await Promise.race([dailyAll().then(() => { finished = true; }), new Promise(r => global.setTimeout(r, 25 * 60e3))]); } catch (e) { console.log('daily', e); }
+    const live = Object.keys(SERIES).filter(pk => T.P[pk] && T.P[pk].X && T.P[pk].X.r.reduce((m, r) => r[0] > m ? r[0] : m, 0) > Math.floor(Date.now() / 864e5) - 10957 - 75);   // played in the last 75 days
+    console.log('active competitions first:', live.join(', '));
+    try { await Promise.race([(async () => { try { await intlUpdate(true); } catch (e) { } for (const pk of live) { try { await updateLeague(pk, true); } catch (e) { } } })(), new Promise(r => global.setTimeout(r, 15 * 60e3))]); } catch (e) { }
+    try { await Promise.race([dailyAll().then(() => { finished = true; }), new Promise(r => global.setTimeout(r, 12 * 60e3))]); } catch (e) { console.log('daily', e); }
     if (finished) G.full_done = day;   // not finished: the next run (3 h later) carries on where this one stopped
     console.log('innings added this run', cnt() - before, finished ? '(daily update complete)' : '(continues next run)');
     for (const k in G) if (/^upd_/.test(k)) { try { const c = JSON.parse(G[k]); console.log(' ', k, (c.rows || []).length, 'rows', c.txt || ''); } catch (e) { } }

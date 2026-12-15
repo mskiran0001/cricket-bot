@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.13
+// @version      11.14
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1202,7 +1202,7 @@ function crexMatchRows(docs, cps) {
         { const sl = (link.match(/cricket-live-score\/(.+?)-vs-(.+?)-\d+(?:st|nd|rd|th|only)-/) || []).slice(1); if (sl.length && sl.join() !== (aT.codes || []).join()) { aT.codes = sl; aBuild(); } }
         aTeamHistory(link, oneDay);
         const key = oneDay ? 'A teams (one-day)' : 'A teams (T20)'; if (T.P[key]) st.pk = key; st.aKey = key; } }
-
+    if (st && st.pk) { updateLeague(st.pk); if (/^(ODI|T20I) /.test(st.pk)) intlUpdate().catch(() => { }); }   // this season's newest matches of THIS competition, straight from CREX, while you watch
     if (!st) { $('cb_st').textContent = store('crex_' + MID) ? 'waiting for CREX…' : (auto.find || 'finding this match on CREX…') + ' (or paste the CREX link)'; return; }
     autoSeason(st);
     const shift = momentumShift(st) + seasonShift(st);
@@ -1415,7 +1415,9 @@ function crexMatchRows(docs, cps) {
       { const tt = (crexHtml.match(/<title>([^<]*)/) || [, ''])[1]; const stg = (tt.match(/\b(final|semi[- ]?final|qualifier ?\d?|eliminator|quarter[- ]?final|knockout)\b/i) || [])[1];
         if (stg) html += `<br>stage: <b>${stg}</b> (past data doesn't separate knockouts yet; pressure games can swing more)`; }
       // lock alert once a back was suggested
-      const en = store('entry_' + MID) && JSON.parse(store('entry_' + MID));
+      // lock alert for EVERY back the bot suggested (ALL-IN, GOOD BET or swing, made on this device or the other): when the price comes in, LOCK NOW
+      let en = store('entry_' + MID) && JSON.parse(store('entry_' + MID));
+      if (!en) { const mbk = bets.filter(b => b.mid === MID && b.type === 'match' && !b.res && b.team && b.odds > 1).pop(); if (mbk) { const to = v.odds.find(o => norm(o.team).includes(norm(mbk.team).split(' ')[0])); en = { team: to ? to.team : mbk.team, odds: mbk.odds, fair: mbk.lockAt || mbk.odds / 2 }; } }
       if (en && !insane) { const cur = v.odds.find(o => o.team === en.team); if (cur && cur.lay > 1) { const pr = en.odds / cur.lay - 1;
         if (cur.lay <= en.fair || pr >= 0.25) { html = `<b>LOCK NOW</b>: LAY ${en.team} @ ${cur.lay}, lay stake ${(en.odds / cur.lay).toFixed(2)}× your back stake → +${pct(pr)} whoever wins (bot said back @ ${en.odds})<br>` + html; lvl = 'green'; call = 'LOCK'; }
         else html += `<br>bot said BACK ${en.team} @ ${en.odds} · lock target ${en.fair.toFixed(2)} (now ${cur.lay}${pr < 0 ? ', ' + pct(pr) + ' if locked now' : ''})`; } }
