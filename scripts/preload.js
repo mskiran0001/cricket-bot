@@ -258,8 +258,20 @@ function findTeam(X, ab, full) {
   return best;
 }
 function findVenue(X, pageText) {
-  const t = norm(pageText); let best = -1, bs = 0;
+  // the CREX venue name comes first in pageText ("The Gabba, Brisbane"); city words count too (Brisbane), nicknames are mapped (Gabba = Brisbane Cricket Ground)
+  const AL = [[/gabba|woolloongabba/, 'brisbane cricket ground'], [/\bmcg\b/, 'melbourne cricket ground'], [/\bscg\b/, 'sydney cricket ground'], [/\bwaca\b/, 'w a c a ground'], [/optus|perth stadium/, 'perth stadium'],
+    [/adelaide oval/, 'adelaide oval'], [/blundstone|bellerive/, 'bellerive oval hobart'], [/marvel|docklands/, 'docklands stadium melbourne'], [/showground|engie|sydney thunder/, 'sydney showground stadium'], [/manuka/, 'manuka oval canberra'],
+    [/chinnaswamy/, 'chinnaswamy'], [/chepauk|chidambaram/, 'chidambaram chepauk'], [/eden gardens/, 'eden gardens'], [/kotla|arun jaitley/, 'arun jaitley feroz shah kotla'], [/wankhede/, 'wankhede'], [/narendra modi|motera/, 'narendra modi motera'], [/uppal|rajiv gandhi/, 'rajiv gandhi uppal']];
+  const head0 = norm(String(pageText || '').slice(0, 150)); let head = head0; for (const [re, s] of AL) if (re.test(head0)) head += ' ' + s;
+  const GEN = /^(stadium|cricket|ground|international|association|academy|national|memorial|county|the|oval|park|club|and|road|sports|complex)$/;
   const teamWords = new Set(X.t.flatMap(n => norm(n).split(' ')));
+  let best = -1, bs = 0;
+  X.v.forEach((v, i) => { const words = norm(v).split(' ').filter(w => w.length >= 4 && !GEN.test(w)); if (!words.length) return;
+    const sc = words.reduce((a, w) => a + (head.split(' ').includes(w) ? (teamWords.has(w) ? 1 : 2) : 0), 0) / Math.max(1, Math.sqrt(words.length));
+    if (sc > bs) { bs = sc; best = i; } });
+  if (bs >= 1) return best;
+  // fallback: the old whole-page match on distinctive words
+  const t = norm(pageText); best = -1; bs = 0;
   X.v.forEach((v, i) => { const words = norm(v).split(' ').filter(w => w.length >= 6 && !teamWords.has(w) && !/stadium|cricket|ground|international|association|academy|national|memorial|county/.test(w)); const sc = words.filter(w => t.includes(w)).length; if (sc > bs) { bs = sc; best = i; } });
   return best;
 }

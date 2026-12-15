@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.7
+// @version      11.8
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -286,8 +286,20 @@ function findTeam(X, ab, full) {
   return best;
 }
 function findVenue(X, pageText) {
-  const t = norm(pageText); let best = -1, bs = 0;
+  // the CREX venue name comes first in pageText ("The Gabba, Brisbane"); city words count too (Brisbane), nicknames are mapped (Gabba = Brisbane Cricket Ground)
+  const AL = [[/gabba|woolloongabba/, 'brisbane cricket ground'], [/\bmcg\b/, 'melbourne cricket ground'], [/\bscg\b/, 'sydney cricket ground'], [/\bwaca\b/, 'w a c a ground'], [/optus|perth stadium/, 'perth stadium'],
+    [/adelaide oval/, 'adelaide oval'], [/blundstone|bellerive/, 'bellerive oval hobart'], [/marvel|docklands/, 'docklands stadium melbourne'], [/showground|engie|sydney thunder/, 'sydney showground stadium'], [/manuka/, 'manuka oval canberra'],
+    [/chinnaswamy/, 'chinnaswamy'], [/chepauk|chidambaram/, 'chidambaram chepauk'], [/eden gardens/, 'eden gardens'], [/kotla|arun jaitley/, 'arun jaitley feroz shah kotla'], [/wankhede/, 'wankhede'], [/narendra modi|motera/, 'narendra modi motera'], [/uppal|rajiv gandhi/, 'rajiv gandhi uppal']];
+  const head0 = norm(String(pageText || '').slice(0, 150)); let head = head0; for (const [re, s] of AL) if (re.test(head0)) head += ' ' + s;
+  const GEN = /^(stadium|cricket|ground|international|association|academy|national|memorial|county|the|oval|park|club|and|road|sports|complex)$/;
   const teamWords = new Set(X.t.flatMap(n => norm(n).split(' ')));
+  let best = -1, bs = 0;
+  X.v.forEach((v, i) => { const words = norm(v).split(' ').filter(w => w.length >= 4 && !GEN.test(w)); if (!words.length) return;
+    const sc = words.reduce((a, w) => a + (head.split(' ').includes(w) ? (teamWords.has(w) ? 1 : 2) : 0), 0) / Math.max(1, Math.sqrt(words.length));
+    if (sc > bs) { bs = sc; best = i; } });
+  if (bs >= 1) return best;
+  // fallback: the old whole-page match on distinctive words
+  const t = norm(pageText); best = -1; bs = 0;
   X.v.forEach((v, i) => { const words = norm(v).split(' ').filter(w => w.length >= 6 && !teamWords.has(w) && !/stadium|cricket|ground|international|association|academy|national|memorial|county/.test(w)); const sc = words.filter(w => t.includes(w)).length; if (sc > bs) { bs = sc; best = i; } });
   return best;
 }
@@ -1264,7 +1276,7 @@ function crexMatchRows(docs, cps) {
       const fRaw = (form[fk] && form[fk].form) || [];
       // FORM IS FORM: every recent innings counts, in any format. Other-format runs are converted (T20 runs x1.5 for a one-day line, one-day runs x0.67 for a T20 line); same-format innings count double.
       const sameF = x => !x.fmt || (oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt));
-      const f = fRaw.map(x => sameF(x) ? Object.assign({}, x, { same: true, orig: x.runs }) : Object.assign({}, x, { same: false, orig: x.runs, runs: Math.round(x.runs * (oneDayM ? 1.5 : 0.67)) }));
+      const f = fRaw.filter(x => !/Class|Test|First|multi|4[- ]?day/i.test(x.fmt || '')).map(x => sameF(x) ? Object.assign({}, x, { same: true, orig: x.runs }) : Object.assign({}, x, { same: false, orig: x.runs, runs: Math.round(x.runs * (oneDayM ? 1.5 : 0.67)) }));
       let txt = `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes}`;
       let lvl = 'none', pb = null;
       if ((f && f.length) || (T.B && T.B[st.pk])) {
