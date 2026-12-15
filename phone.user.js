@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.12
+// @version      11.13
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1486,6 +1486,9 @@ function crexMatchRows(docs, cps) {
           (sc.bowl && sc.bowl.length ? `<br>bowlers' overs left: ${sc.bowl.filter(b => b.left > 0).sort((a, b) => b.wkts - a.wkts || a.runs / Math.max(a.overs, 1) - b.runs / Math.max(b.overs, 1)).map(b => `${b.name} ${b.leftTxt} (${b.wkts}-${b.runs})`).join(', ') || 'none'}` : '') + '</div>'; }
       // never back the much weaker side: if team strength (recent results + head-to-head) gives it under 25%, a good position is not enough — the market is pricing the gap
       { const bm = html.match(/BACK ([^@<]+?) @ ([\d.]+)/);
+        // consistency: never back the batting side to win while the bot has a NO call open on that same innings (GG lesson)
+        if (bm && WC && bets.some(b => b.mid === MID && b.type === 'session' && b.side === 'NO' && b.inn === st.inn && !b.res)) { const nb = norm(bm[1]).replace(/ (w|women)$/, ''), nt = norm(WC.team);
+          if (nb.includes(nt) || nt.includes(nb.split(' ')[0])) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, '<b>skip (the bot has a NO call open on this innings: backing the same side to win contradicts it)</b>'); } }
         if (bm && (/^(null|undefined)$/i.test(bm[1].trim()) || bm[1].trim().length < 3)) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, '<b>skip (team name not read: no call)</b>'); }
         if (bm && WC && WC.strength) { const nb = norm(bm[1]).replace(/ (w|women)$/, ''), nt = norm(WC.team); const backBat = nb.includes(nt) || nt.includes(nb.split(' ')[0]);
           const pr = backBat ? WC.strength.prior : 1 - WC.strength.prior;
