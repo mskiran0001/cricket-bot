@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.4
+// @version      11.5
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1251,11 +1251,13 @@ function crexMatchRows(docs, cps) {
       const fk = (live && live.name || p.name).toLowerCase(); if (!(form[fk] && form[fk].form) && !formBusy[fk]) { formBusy[fk] = 1; getForm(p.name, live && live.name).finally(() => { delete formBusy[fk]; }); }
       if (!(form[fk] && form[fk].form) && (formBusy[fk] || !form[fk])) { rows.push({ lvl: 'none', html: `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes} · reading his CREX innings…`, key: 'p' + p.name }); continue; }
       const fRaw = (form[fk] && form[fk].form) || [];
-      const f = fRaw.filter(x => !x.fmt || (oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt)));   // only innings of the same format
+      // FORM IS FORM: every recent innings counts, in any format. Other-format runs are converted (T20 runs x1.5 for a one-day line, one-day runs x0.67 for a T20 line); same-format innings count double.
+      const sameF = x => !x.fmt || (oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt));
+      const f = fRaw.map(x => sameF(x) ? Object.assign({}, x, { same: true, orig: x.runs }) : Object.assign({}, x, { same: false, orig: x.runs, runs: Math.round(x.runs * (oneDayM ? 1.5 : 0.67)) }));
       let txt = `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes}`;
       let lvl = 'none', pb = null;
-      if (f && f.length) {
-        const past = live && f[0] && f[0].runs === cur ? f.slice(1) : f;
+      if ((f && f.length) || (T.B && T.B[st.pk])) {
+        const past = live && f[0] && f[0].same && f[0].orig === cur ? f.slice(1) : f;
         const j = judgePlayer(p, cur, past.filter(x => !x.hundred).concat(past.filter(x => x.hundred)));
         if (!pageTxt) pageTxt = venueOf(crexHtml) + ' ' + crexHtml.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
         const PA = playerAngles(st, p, cur, past, pageTxt);
@@ -1275,20 +1277,20 @@ function crexMatchRows(docs, cps) {
               if (ci.length) { ci.sort((a, b) => Bl.r.filter(r => r[1] === b[1]).length - Bl.r.filter(r => r[1] === a[1]).length); best = ci[0][1]; bs = 3; second = 0; } }
             if (best != null && (bs >= 3 && bs > second || cand.length === 1)) { const rows = Bl.r.filter(r => r[1] === best && r[6] >= cur), mx = Bl.r.reduce((m, r) => r[0] > m ? r[0] : m, 0);
               let wy = 0, wn = 0, cy = 0, cn = 0; for (const r of rows) { const w = r[0] >= mx - 3 * 365 ? 1 : 0.5; if (r[6] >= p.yes) { wy += w; cy++; } else if (r[6] < p.no && r[7]) { wn += w; cn++; } }
-              if (cy + cn) fullH = { name: Bl.p[best], p: wy / (wy + wn), y: cy, n: cy + cn, total: Bl.r.filter(r => r[1] === best).length }; } } }
+              if (cy + cn) fullH = { name: Bl.p[best], p: wy / (wy + wn), y: cy, n: cy + cn, total: Bl.r.filter(r => r[1] === best).length, last: Bl.r.filter(r => r[1] === best).sort((a, b) => b[0] - a[0]).slice(0, 10).map(r => r[6] + (r[7] ? '' : '*')).join(', ') }; } } }
         { const ten = past, done = ten.filter(x => x.runs >= cur);        // innings in which he got to his current score
-          const yesN = done.filter(x => x.runs >= p.yes).length, noN = done.filter(x => x.runs < p.no && !x.notOut).length, n = yesN + noN;
-          const wOf = x => ten.indexOf(x) < 10 ? 2 : 1, wY = done.filter(x => x.runs >= p.yes).reduce((a, x) => a + wOf(x), 0), wN = done.filter(x => x.runs < p.no && !x.notOut).reduce((a, x) => a + wOf(x), 0);   // last 10 innings count double   // a not-out under the line proves nothing: left out
+          const yesN = done.filter(x => x.runs >= p.yes).length, noN = done.filter(x => x.runs < p.no && !x.notOut).length, n = yesN + noN;   // runs here are format-converted
+          const wOf = x => (x.same ? 2 : 1) * (ten.indexOf(x) < 10 ? 1 : 0.7), wY = done.filter(x => x.runs >= p.yes).reduce((a, x) => a + wOf(x), 0), wN = done.filter(x => x.runs < p.no && !x.notOut).reduce((a, x) => a + wOf(x), 0);   // last 10 innings count double   // a not-out under the line proves nothing: left out
           const pCrex = n ? wY / (wY + wN) : null, pY = pCrex != null && fullH ? 0.6 * pCrex + 0.4 * fullH.p : pCrex != null ? pCrex : fullH ? fullH.p : null;   // CREX recent 60%, full history 40%
           const sideC = pY == null ? null : pY >= 0.5 ? 'YES' : 'NO'; let pc = pY == null ? 0 : sideC === 'YES' ? pY : 1 - pY;
           const hist = sideC === 'YES' ? PA.yesVotes : PA.noVotes, histNo = sideC === 'YES' ? PA.noVotes : PA.yesVotes, histAgainst = PA.used >= 5 && histNo >= 0.7 * PA.used;
-          const lst = ten.slice(0, 15).map(x => x.runs + (x.notOut ? '*' : '')).join(', ') + (ten.length > 15 ? ' …' : '');
+          const lst = ten.slice(0, 15).map(x => x.orig + (x.notOut ? '*' : '') + (x.same ? '' : ' (' + x.fmt + ')')).join(', ') + (ten.length > 15 ? ' …' : '');
           if (PIT && sideC && pc < 0.9 && ((/batting|scoring fast/i.test(PIT) && sideC === 'NO') || (/bowling|scoring slow/i.test(PIT) && sideC === 'YES'))) { pc = Math.min(pc, 0.74); }   // against the pitch: only a 90%+ case survives
           if (sideC && pc >= 0.9 && n >= 6 && (!fullH || fullH.n >= 8) && !histAgainst) { j.call = 'ALL-IN OK ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n; j.level = 'green'; }
-          else if (sideC && pc >= 0.75 && (n >= 5 || (fullH && fullH.n >= 10)) && !histAgainst) { j.call = 'GOOD BET ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n + ' (not all-in)'; j.level = 'amber'; }
-          else { j.call = 'skip · CREX ' + (n ? Math.round(pc * 100) + '% ' + sideC : 'no innings past ' + cur) + (histAgainst ? ', older history disagrees' : ''); j.level = 'none'; }
+          else if (sideC && pc >= 0.7 && (n >= 5 || (fullH && fullH.n >= 10)) && !histAgainst) { j.call = 'GOOD BET ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n + ' (not all-in)'; j.level = 'amber'; }
+          else { j.call = sideC ? 'lean ' + sideC + ' ' + Math.round(pc * 100) + '% (under 70%: no bet)' + (histAgainst ? ', older history disagrees' : '') : 'skip · no innings past ' + cur; j.level = 'none'; }
           pb = j.level === 'none' ? null : { tier: j.level === 'green' ? 'all-in' : 'good', type: 'player', label: p.name + ' runs', name: p.name, inn: st.inn, side: sideC, line: sideC === 'YES' ? p.yes : p.no, pk: st.pk };
-          j.note = (PIT ? PIT + ' · ' : '') + (ten.length ? `CREX ${ten.length} innings (newest first): ${lst}` : fRaw.length ? `CREX: ${fRaw.length} innings read, none in this format` : 'CREX form not read') + (fullH ? ` · all his ${fullH.total} innings (${fullH.name}): from ${cur} reached ${p.yes} ${fullH.y}/${fullH.n}` : ' · full history: not matched') + ` · chance ${Math.round(pc * 100)}% ${sideC || ''}` + (j.note ? ' · ' + j.note : ''); }
+          j.note = (PIT ? PIT + ' · ' : '') + (ten.length ? `CREX ${ten.length} innings (newest first): ${lst}` : fRaw.length ? `CREX: ${fRaw.length} innings read, none in this format` : 'CREX form not read') + (fullH ? ` · his last ${oneDayM ? 'one-day' : 'T20'} innings in history (${fullH.name}): ${fullH.last} · all ${fullH.total}: from ${cur} reached ${p.yes} ${fullH.y}/${fullH.n}` : ' · full history: not matched') + ` · chance ${Math.round(pc * 100)}% ${sideC || ''}` + (j.note ? ' · ' + j.note : ''); }
         const angP = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">innings where he reached ${cur} · ${PA.out.length} checks, ${PA.out.filter(o => o.pYes === null).length} never happened:<br>` + PA.out.filter(o => o.pYes !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${p.yes} ${o.yes}/${o.n} · under ${p.no} ${o.under}/${o.n} · scores: ${o.list.join(', ')}`).join('<br>') + '</div>';
         txt += ` · ${j.note} → <b>${j.call}</b>${angP}`; lvl = j.level;
         addLog([now, MID, st.inn, st.balls, st.runs, st.wkts, st.target, 'player', p.name, p.no, p.noRate, p.yes, p.yesRate, p.status, cur, j.pNo && j.pNo.toFixed(2), j.pYes && j.pYes.toFixed(2), j.call]);
