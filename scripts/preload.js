@@ -167,10 +167,10 @@ function judgeSession(line, dist) {
   return { pNo, pYes, median, edge, call, level, n: dist.n };
 }
 
-function parseForm(text) { // CREX "Batting Recent Form" text
+function parseForm(text, big) { // CREX "Batting Recent Form" text (big: the player's full /matches page)
   const t = text.replace(/\s+/g, ' ');
   const s = t.indexOf('Batting Recent Form'); if (s < 0) return [];
-  const seg = t.slice(s, t.indexOf('Bowling Recent Form') > s ? t.indexOf('Bowling Recent Form') : s + 600);
+  const seg = t.slice(s, t.indexOf('Bowling Recent Form') > s ? t.indexOf('Bowling Recent Form') : s + (big ? 200000 : 600));
   // every format CREX lists (T20, T20I, Y. T20, The Hundred, ODI, Y. ODI, One Day, List A, Test...); the caller keeps the ones that match this match
   const out = []; const re = /vs [^,]+, ([A-Za-z0-9. ]+?) (\d+) \((\d+)\)( \*)?/g; let m;
   while ((m = re.exec(seg))) out.push({ runs: +m[2], balls: +m[3], hundred: /Hundred/.test(m[1]), fmt: m[1].trim(), notOut: !!m[4] });

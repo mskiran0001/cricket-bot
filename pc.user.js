@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.0
+// @version      11.1
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -197,10 +197,10 @@ function judgeSession(line, dist) {
   return { pNo, pYes, median, edge, call, level, n: dist.n };
 }
 
-function parseForm(text) { // CREX "Batting Recent Form" text
+function parseForm(text, big) { // CREX "Batting Recent Form" text (big: the player's full /matches page)
   const t = text.replace(/\s+/g, ' ');
   const s = t.indexOf('Batting Recent Form'); if (s < 0) return [];
-  const seg = t.slice(s, t.indexOf('Bowling Recent Form') > s ? t.indexOf('Bowling Recent Form') : s + 600);
+  const seg = t.slice(s, t.indexOf('Bowling Recent Form') > s ? t.indexOf('Bowling Recent Form') : s + (big ? 200000 : 600));
   // every format CREX lists (T20, T20I, Y. T20, The Hundred, ODI, Y. ODI, One Day, List A, Test...); the caller keeps the ones that match this match
   const out = []; const re = /vs [^,]+, ([A-Za-z0-9. ]+?) (\d+) \((\d+)\)( \*)?/g; let m;
   while ((m = re.exec(seg))) out.push({ runs: +m[2], balls: +m[3], hundred: /Hundred/.test(m[1]), fmt: m[1].trim(), notOut: !!m[4] });
@@ -1030,8 +1030,9 @@ function crexMatchRows(docs, cps) {
     // the player page shows only his last 10; his "/matches" page (the "Recent Form >" link) lists ALL his innings: read both, keep the longer list
     let f1 = [], f2 = [];
     try { f1 = parseForm((await gx(base)).replace(/<[^>]+>/g, ' ')); } catch (e) { }
-    try { f2 = parseForm((await gx(base + '/matches')).replace(/<[^>]+>/g, ' ')); } catch (e) { }
-    const fAll = f2.length > f1.length ? f2 : f1; if (!fAll.length) { form[key] = { form: null, at: Date.now() }; return null; }
+    try { const h2 = (await gx(base + '/matches')).replace(/<[^>]+>/g, ' '); f2 = parseForm(h2, true); if (!f2.length) f2 = parseForm('Batting Recent Form ' + h2, true); } catch (e) { }
+    // both lists together (the profile's last 10 first, then the rest of his innings from /matches)
+    const fAll = f1.slice(), keyF = x => x.fmt + '|' + x.runs + '|' + x.balls + '|' + x.notOut, have = new Set(fAll.map(keyF)); for (const x of f2) if (!have.has(keyF(x))) { fAll.push(x); have.add(keyF(x)); } if (!fAll.length) { form[key] = { form: null, at: Date.now() }; return null; }
     form[key] = { form: fAll, at: Date.now(), link: hit, n: fAll.length }; return fAll;
   }
   // momentum: run rate over last ~18 balls vs innings run rate
@@ -1236,7 +1237,8 @@ function crexMatchRows(docs, cps) {
       const oneDayM = (st.pk && T.P[st.pk] && T.P[st.pk].fmt === 'ODI') || st.balls > 120;
       const fk = (live && live.name || p.name).toLowerCase(); if (!(form[fk] && form[fk].form) && !formBusy[fk]) { formBusy[fk] = 1; getForm(p.name, live && live.name).finally(() => { delete formBusy[fk]; }); }
       if (!(form[fk] && form[fk].form) && (formBusy[fk] || !form[fk])) { rows.push({ lvl: 'none', html: `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes} · reading his CREX innings…`, key: 'p' + p.name }); continue; }
-      const f = ((form[fk] && form[fk].form) || []).filter(x => !x.fmt || (oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt)));   // only innings of the same format
+      const fRaw = (form[fk] && form[fk].form) || [];
+      const f = fRaw.filter(x => !x.fmt || (oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt)));   // only innings of the same format
       let txt = `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes}`;
       let lvl = 'none', pb = null;
       if (f && f.length) {
@@ -1251,10 +1253,11 @@ function crexMatchRows(docs, cps) {
         else if (side && PA.used >= 4 && agree >= 0.7 * PA.used && recOkP) { j.call = 'GOOD BET ' + side + ' ' + (side === 'YES' ? p.yes : p.no) + ' (not all-in: ' + agree + '/' + PA.used + ' checks)'; j.level = 'amber'; pb = { tier: 'good', type: 'player', label: p.name + ' runs', name: p.name, inn: st.inn, side, line: side === 'YES' ? p.yes : p.no, pk: st.pk }; }
         else if (side) { j.call = 'skip (' + agree + '/' + PA.used + ' checks ' + side + ')'; j.level = 'none'; }
         // his FULL history too (every innings in this format, all years), recent seasons weighted most — the right player found by matching his CREX scores (BKG vs PHKD Mendis)
-        let fullH = null; { const Bl = T.B && T.B[st.pk]; if (Bl && past.length) { const cand = Bl.p.map((nm, i) => [nm, i]).filter(([nm]) => nm.toLowerCase().split(' ').pop() === sur);
+        let fullH = null; { const Bl = T.B && T.B[st.pk]; if (Bl) { const cand = Bl.p.map((nm, i) => [nm, i]).filter(([nm]) => nm.toLowerCase().split(' ').pop() === sur);
             const recentRuns = past.slice(0, 10).map(x => x.runs); let best = null, bs = 0, second = 0;
             for (const [nm, i] of cand) { const rs = Bl.r.filter(r => r[1] === i).sort((a, b) => b[0] - a[0]).slice(0, 15).map(r => r[6]); const sc = recentRuns.filter(x => rs.includes(x)).length; if (sc > bs) { second = bs; bs = sc; best = i; } else if (sc > second) second = sc; }
             if (best == null && cand.length === 1) best = cand[0][1];
+            if (best == null && !past.length) { const ci = cand.filter(([nm]) => nm.toLowerCase().split(' ').some(w => w[0] === p.name.trim()[0].toLowerCase())); if (ci.length === 1) { best = ci[0][1]; bs = 3; second = 0; } }
             if (best != null && (bs >= 3 && bs > second || cand.length === 1)) { const rows = Bl.r.filter(r => r[1] === best && r[6] >= cur), mx = Bl.r.reduce((m, r) => r[0] > m ? r[0] : m, 0);
               let wy = 0, wn = 0, cy = 0, cn = 0; for (const r of rows) { const w = r[0] >= mx - 3 * 365 ? 1 : 0.5; if (r[6] >= p.yes) { wy += w; cy++; } else if (r[6] < p.no && r[7]) { wn += w; cn++; } }
               if (cy + cn) fullH = { name: Bl.p[best], p: wy / (wy + wn), y: cy, n: cy + cn, total: Bl.r.filter(r => r[1] === best).length }; } } }
@@ -1270,7 +1273,7 @@ function crexMatchRows(docs, cps) {
           else if (sideC && pc >= 0.75 && (n >= 5 || (fullH && fullH.n >= 10)) && !histAgainst) { j.call = 'GOOD BET ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n + ' (not all-in)'; j.level = 'amber'; }
           else { j.call = 'skip · CREX ' + (n ? Math.round(pc * 100) + '% ' + sideC : 'no innings past ' + cur) + (histAgainst ? ', older history disagrees' : ''); j.level = 'none'; }
           pb = j.level === 'none' ? null : { tier: j.level === 'green' ? 'all-in' : 'good', type: 'player', label: p.name + ' runs', name: p.name, inn: st.inn, side: sideC, line: sideC === 'YES' ? p.yes : p.no, pk: st.pk };
-          j.note = (PIT ? PIT + ' · ' : '') + `CREX all ${ten.length} innings (newest first): ${lst}` + (fullH ? ` · all his ${fullH.total} innings (${fullH.name}): from ${cur} reached ${p.yes} ${fullH.y}/${fullH.n}` : ' · full history: not matched') + ` · chance ${Math.round(pc * 100)}% ${sideC || ''}` + (j.note ? ' · ' + j.note : ''); }
+          j.note = (PIT ? PIT + ' · ' : '') + (ten.length ? `CREX ${ten.length} innings (newest first): ${lst}` : fRaw.length ? `CREX: ${fRaw.length} innings read, none in this format` : 'CREX form not read') + (fullH ? ` · all his ${fullH.total} innings (${fullH.name}): from ${cur} reached ${p.yes} ${fullH.y}/${fullH.n}` : ' · full history: not matched') + ` · chance ${Math.round(pc * 100)}% ${sideC || ''}` + (j.note ? ' · ' + j.note : ''); }
         const angP = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">innings where he reached ${cur} · ${PA.out.length} checks, ${PA.out.filter(o => o.pYes === null).length} never happened:<br>` + PA.out.filter(o => o.pYes !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${p.yes} ${o.yes}/${o.n} · under ${p.no} ${o.under}/${o.n} · scores: ${o.list.join(', ')}`).join('<br>') + '</div>';
         txt += ` · ${j.note} → <b>${j.call}</b>${angP}`; lvl = j.level;
         addLog([now, MID, st.inn, st.balls, st.runs, st.wkts, st.target, 'player', p.name, p.no, p.noRate, p.yes, p.yesRate, p.status, cur, j.pNo && j.pNo.toFixed(2), j.pYes && j.pYes.toFixed(2), j.call]);
