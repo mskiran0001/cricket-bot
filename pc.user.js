@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.10
+// @version      11.11
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -285,6 +285,8 @@ function findTeam(X, ab, full) {
     if (sc > bs) { bs = sc; best = i; } });
   return best;
 }
+// grounds you have told me about (your read wins over thin data)
+const USER_GROUNDS = { visakhapatnam: 'batting' };
 // is this ground a batting or bowling ground? its 1st-innings totals (all grounds in the same city, last 4 years) vs the whole competition
 const _vp = {};
 function venuePar(pk, pageText) {
@@ -296,8 +298,12 @@ function venuePar(pk, pageText) {
   const med = a => { const b = a.filter(x => x != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
   const rec = X.r.filter(r => r[4] === 1 && r[0] > mx - 1460), all = rec.map(fin); let vs = rec.filter(r => same.has(r[3])).map(fin);
   if (vs.length < 4) vs = X.r.filter(r => r[4] === 1 && same.has(r[3]) && r[0] > mx - 3650).map(fin);   // few recent games there: last 10 years
-  const m = med(vs), lg = med(all);
-  return (_vp[key] = { venue: X.v[ven], n: vs.filter(x => x != null).length, med: m, lg, list: vs.slice(-8), batting: m != null && vs.length >= 2 && m >= lg * 1.03, bowling: m != null && vs.length >= 2 && m <= lg * 0.97 });
+  // COUNTS, not medians: how often big totals came here vs across the competition (ODI 300+, T20 180+, Hundred 160+)
+  const v2 = vs.filter(x => x != null), a2 = all.filter(x => x != null), srt = a2.slice().sort((x, y) => x - y), big = srt.length ? Math.round(srt[Math.floor(srt.length * 0.7)] / 10) * 10 : 180;   // 'big total' = the top 30% of this competition (IPL ~210, BBL ~180, ODI ~300)
+  const hv = v2.filter(x => x >= big).length, ha = a2.filter(x => x >= big).length, sv = v2.length ? hv / v2.length : null, sa = a2.length ? ha / a2.length : null;
+  const txt = `${String(X.v[ven]).split(',')[0]}: ${big}+ in ${hv} of ${v2.length} first innings (${sv == null ? '-' : Math.round(sv * 100)}%) vs ${Math.round((sa || 0) * 100)}% across ${pk} · last: ${v2.slice(-8).join(', ')}`;
+  const note = Object.keys(USER_GROUNDS).find(k => norm(X.v[ven]).includes(k)), nv = note && USER_GROUNDS[note];
+  return (_vp[key] = { venue: X.v[ven], n: v2.length, big, hv, sv, sa, txt: txt + (nv ? ` · your read: ${nv} ground` : ''), list: v2.slice(-8), batting: nv ? nv === 'batting' : sv != null && v2.length >= 4 && sv >= sa + 0.1, bowling: nv ? nv === 'bowling' : sv != null && v2.length >= 4 && sv <= sa - 0.1 });
 }
 function findVenue(X, pageText) {
   // the CREX venue name comes first in pageText ("The Gabba, Brisbane"); city words count too (Brisbane), nicknames are mapped (Gabba = Brisbane Cricket Ground)
@@ -1258,7 +1264,7 @@ function crexMatchRows(docs, cps) {
           // YOUR RULE (Visakhapatnam lesson): on a batting ground / batting pitch, a session NO is only taken right after 2–3 boundaries in a row, when the line has jumped
           if ((j.level === 'green' || j.level === 'amber') && side === 'NO') { const VP = venuePar(st.pk, pageTxt); const batGround = (VP && VP.batting) || /batting|scoring above/i.test(PIT || '');
             if (batGround) { const h12 = scoreHist.filter(x => x.balls <= st.balls - 12 && x.balls >= st.balls - 18).pop(), r12 = h12 ? st.runs - h12.runs : 0, burst = r12 >= (isOD ? 14 : 20);
-              if (!burst) { j.call = `WAIT: ${VP && VP.batting ? 'batting ground (' + VP.venue.split(',')[0] + ' 1st-inns median ' + VP.med + ' vs ' + VP.lg + ')' : 'batting pitch'} — take NO only after 2–3 boundaries in a row, when the line jumps (now ${s.no})`; j.level = 'none'; }
+              if (!burst) { j.call = `WAIT: ${VP && VP.batting ? 'batting ground (' + VP.txt + ')' : 'batting pitch'} — take NO only after 2–3 boundaries in a row, when the line jumps (now ${s.no})`; j.level = 'none'; }
               else j.call += ' · after a boundary burst (' + r12 + ' in 2 overs)'; } }
           angTxt = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${A.team} vs ${A.opp} · ${A.venue === '?' ? 'venue ?' : A.venue}${A.toss === null ? '' : ' · toss ' + ['won, bat', 'won, field', 'lost'][A.toss]}<br>past innings from ${A.pos} · ${A.out.length} combinations checked, ${A.out.filter(o => o.under === null).length} never happened from here:<br>` +
             A.out.filter(o => o.under !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => o.under === null ? `${o.name}: never at this position` : (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${s.yes} ${o.over}/${o.n} · under ${s.no} ${o.uN}/${o.n} · last: ${o.recent.join(', ')}`).join('<br>') + '</div>';
