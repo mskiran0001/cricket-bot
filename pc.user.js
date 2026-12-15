@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.1
+// @version      11.2
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -447,9 +447,22 @@ function winCheck(st, pageText, opt) {
   for (let m = 0; m < (1 << DA.length); m++) { const pick = DA.filter((_, i) => m & (1 << i)), base = allItems.filter(i => pick.every(p => p[1](i)));
     for (const [wn, wf, l10] of W(allMax)) evalRows('all ' + L.fmt + ' leagues + ' + innN + pick.map(p => ' + ' + p[0]).join('') + (wn ? ' · ' + wn : ''), wf ? base.filter(wf) : base, l10); }
   const used = out.filter(o => o.p !== null && !o.small);
-  const ps = used.map(o => o.p).sort((a, b) => a - b), med = ps.length ? Math.min(0.97, Math.max(0.03, ps[Math.floor(ps.length / 2)])) : null;
+  const ps = used.map(o => o.p).sort((a, b) => a - b), medPos = ps.length ? Math.min(0.97, Math.max(0.03, ps[Math.floor(ps.length / 2)])) : null;
+  // TEAM STRENGTH: the position alone says how teams in general do from here; who is playing matters as much (Australia v Sri Lanka women).
+  // Strength = each side's recent win rate (last 2 years) and head-to-head (last 6 years), combined with the position on the log-odds scale.
+  let med = medPos, strength = null;
+  if (medPos != null && bat >= 0 && opp >= 0) {
+    const rate = (sel, since) => { let w = 0, n = 0; for (const r of X.r) { if (r[0] < since || r[RES] == null) continue; const s = sel(r); if (s == null) continue; n++; if (s) w++; } return { w, n }; };
+    const fA = rate(r => r[1] === bat ? r[RES] === 1 : null, maxDay - 730), fB = rate(r => r[1] === opp ? r[RES] === 1 : null, maxDay - 730);
+    const h = rate(r => r[1] === bat && r[2] === opp ? r[RES] === 1 : r[1] === opp && r[2] === bat ? r[RES] !== 1 : null, maxDay - 2190);
+    const ra = (fA.w + 1) / (fA.n + 2), rb = (fB.w + 1) / (fB.n + 2), pf = (ra * (1 - rb)) / (ra * (1 - rb) + rb * (1 - ra)), ph = (h.w + 1) / (h.n + 2);
+    const hw = h.n >= 3 ? Math.min(0.6, h.n / 20) : 0, prior = Math.min(0.97, Math.max(0.03, (1 - hw) * pf + hw * ph));
+    const lg = p => Math.log(p / (1 - p)), lo = lg(medPos) + (/^(ODI|T20I) /.test(st.pk || "") ? 0.6 : 0.3) * lg(prior);
+    med = Math.min(0.97, Math.max(0.03, 1 / (1 + Math.exp(-lo))));
+    strength = { prior, formA: fA, formB: fB, h2h: h, txt: `strength: ${X.t[bat]} won ${fA.w}/${fA.n}, ${X.t[opp]} won ${fB.w}/${fB.n} (last 2 yrs), head-to-head ${h.w}/${h.n} (6 yrs) → ${Math.round(prior * 100)}% before the position` };
+  }
   const nextCp = L.cps.find(c => c >= now + 2);
-  return { pitch, nextCp, out, used, med, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
+  return { pitch, nextCp, out, used, med, medPos, strength, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
 }
 // back now, lock later: lay the same team when its price has come in to the fair price — equal profit either way
 function lockPlan(entry, fair) { if (!(entry > 1 && fair > 1 && fair < entry)) return null; return { at: +fair.toFixed(2), layStake: entry / fair, profit: entry / fair - 1 }; }
@@ -741,8 +754,8 @@ function crexMatchRows(docs, cps) {
   }
   
   
-  setTimeout(() => { dailyAll().catch(() => { }); }, 20000);
-  setInterval(() => { dailyAll().catch(() => { }); }, 30 * 60e3);
+
+
 
   // ---- settle calls whose tab was closed: read the result from CREX ball-by-ball (runs with the daily job and every 30 min) ----
   const nm2 = x => (x || '').toLowerCase().replace(/[^a-z ]/g, '').trim();
@@ -1141,7 +1154,7 @@ function crexMatchRows(docs, cps) {
         { const sl = (link.match(/cricket-live-score\/(.+?)-vs-(.+?)-\d+(?:st|nd|rd|th|only)-/) || []).slice(1); if (sl.length && sl.join() !== (aT.codes || []).join()) { aT.codes = sl; aBuild(); } }
         aTeamHistory(link, oneDay);
         const key = oneDay ? 'A teams (one-day)' : 'A teams (T20)'; if (T.P[key]) st.pk = key; st.aKey = key; } }
-    if (st && st.pk) { updateLeague(st.pk); playerBackfill(st.pk, 25); if (/^(ODI|T20I) /.test(st.pk)) intlUpdate().catch(() => { }); }
+
     if (!st) { $('cb_st').textContent = store('crex_' + MID) ? 'waiting for CREX…' : (auto.find || 'finding this match on CREX…') + ' (or paste the CREX link)'; return; }
     autoSeason(st);
     const shift = momentumShift(st) + seasonShift(st);
@@ -1305,7 +1318,7 @@ function crexMatchRows(docs, cps) {
         if (edge >= 0.08 && agree >= 8 && agree >= 0.8 * n && recOkM) { call = `ALL-IN OK BACK ${side.team} @ ${side.back}`; lvl = 'green'; if (!store('entry_' + MID)) store('entry_' + MID, JSON.stringify({ team: side.team, odds: side.back, fair: 1 / pS, t: now })); }
         else if (edge >= 0.08 && agree >= 0.7 * n && recOkM) { call = `GOOD BET BACK ${side.team} @ ${side.back} (not all-in: ${agree}/${n} checks)`; lvl = 'amber'; }
         else { call = `skip (${agree}/${n} checks favour ${side.team}, edge ${pct(edge)})`; lvl = 'none'; }
-        html += ` · ${WC.team} won ${pct(WC.med)} from ${WC.pos} (fair ${(1 / WC.med).toFixed(2)} / ${(1 / (1 - WC.med)).toFixed(2)}) → <b>${call}</b>`;
+        html += ` · ${WC.team}: ${WC.medPos != null && WC.strength ? 'teams won ' + pct(WC.medPos) + ' from ' + WC.pos + ', with team strength ' + pct(WC.med) : 'won ' + pct(WC.med) + ' from ' + WC.pos} (fair ${(1 / WC.med).toFixed(2)} / ${(1 / (1 - WC.med)).toFixed(2)}) → <b>${call}</b>` + (WC.strength ? `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${WC.strength.txt}</div>` : '');
         if (lp && edge > 0) html += `<br>plan: back ${side.team} @ ${side.back}; lock by LAY ${side.team} when its price comes to ${lp.at} (lay stake ${lp.layStake.toFixed(2)}× your stake) → about +${pct(lp.profit)} whoever wins`;
         html += `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${n} checks counted · ${WC.team} wins from this position:<br>` + WC.out.filter(o => o.p !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => (o.small ? '(small, not counted) ' : '') + `${o.name}: won ${o.w}/${o.n} · last ${o.recent}`).join('<br>') + '</div>';
         // swing check

@@ -1,10 +1,12 @@
-// Runs on GitHub every 3 hours: reads CREX for every live/upcoming A / U19 / Lions / domestic match and saves both sides' own history to data/ateam.json
-const fs = require('fs'); const STORE = __dirname + '/../data/ateam_store.json';
+// Runs on GitHub every 3 hours. Once a day: adds every finished league + international match from CREX to data/data.json.
+// Every run: reads CREX for every live/upcoming A / U19 / Lions / domestic match and saves both sides' history to data/ateam.json.
+const fs = require('fs'); const D = __dirname + '/../data/'; const STORE = D + 'store.json';
 let G = {}; try { G = JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch (e) { }
 global.GM_getValue = k => G[k]; global.GM_setValue = (k, v) => { G[k] = v; };
 let inflight = 0; const q = [];
-global.GM_xmlhttpRequest = o => { const go = async () => { inflight++; try { const r = await fetch(o.url, { method: o.method || 'GET', headers: Object.assign({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124 Safari/537.36' }, o.headers || {}), body: o.data, signal: AbortSignal.timeout(o.timeout || 20000) }); const t = await r.text(); o.onload && o.onload({ status: r.status, responseText: t, responseHeaders: '' }); } catch (e) { (o.onerror || o.ontimeout || (() => { }))(e); } finally { inflight--; const n = q.shift(); n && n(); } }; if (inflight < 8) go(); else q.push(go); };
-global.T = { P: {} };
+global.GM_xmlhttpRequest = o => { const go = async () => { inflight++; try { const r = await fetch(o.url, { method: o.method || 'GET', headers: Object.assign({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124 Safari/537.36' }, o.headers || {}), body: o.data, signal: AbortSignal.timeout(o.timeout || 20000) }); const t = await r.text(); o.onload && o.onload({ status: r.status, responseText: t, responseHeaders: '', finalUrl: r.url }); } catch (e) { (o.onerror || o.ontimeout || (() => { }))(e); } finally { inflight--; const n = q.shift(); n && n(); } }; if (inflight < 8) go(); else q.push(go); };
+global.window = { top: 1, self: 1 }; window.top = window.self = window; global.document = {}; global.location = { href: '', hash: '' };
+const T = JSON.parse(fs.readFileSync(D + 'data.json', 'utf8')); global.T = T;
 // ---- core logic (pure functions; testable in node) ----
 const PCT = T.pct;
 
@@ -417,9 +419,22 @@ function winCheck(st, pageText, opt) {
   for (let m = 0; m < (1 << DA.length); m++) { const pick = DA.filter((_, i) => m & (1 << i)), base = allItems.filter(i => pick.every(p => p[1](i)));
     for (const [wn, wf, l10] of W(allMax)) evalRows('all ' + L.fmt + ' leagues + ' + innN + pick.map(p => ' + ' + p[0]).join('') + (wn ? ' · ' + wn : ''), wf ? base.filter(wf) : base, l10); }
   const used = out.filter(o => o.p !== null && !o.small);
-  const ps = used.map(o => o.p).sort((a, b) => a - b), med = ps.length ? Math.min(0.97, Math.max(0.03, ps[Math.floor(ps.length / 2)])) : null;
+  const ps = used.map(o => o.p).sort((a, b) => a - b), medPos = ps.length ? Math.min(0.97, Math.max(0.03, ps[Math.floor(ps.length / 2)])) : null;
+  // TEAM STRENGTH: the position alone says how teams in general do from here; who is playing matters as much (Australia v Sri Lanka women).
+  // Strength = each side's recent win rate (last 2 years) and head-to-head (last 6 years), combined with the position on the log-odds scale.
+  let med = medPos, strength = null;
+  if (medPos != null && bat >= 0 && opp >= 0) {
+    const rate = (sel, since) => { let w = 0, n = 0; for (const r of X.r) { if (r[0] < since || r[RES] == null) continue; const s = sel(r); if (s == null) continue; n++; if (s) w++; } return { w, n }; };
+    const fA = rate(r => r[1] === bat ? r[RES] === 1 : null, maxDay - 730), fB = rate(r => r[1] === opp ? r[RES] === 1 : null, maxDay - 730);
+    const h = rate(r => r[1] === bat && r[2] === opp ? r[RES] === 1 : r[1] === opp && r[2] === bat ? r[RES] !== 1 : null, maxDay - 2190);
+    const ra = (fA.w + 1) / (fA.n + 2), rb = (fB.w + 1) / (fB.n + 2), pf = (ra * (1 - rb)) / (ra * (1 - rb) + rb * (1 - ra)), ph = (h.w + 1) / (h.n + 2);
+    const hw = h.n >= 3 ? Math.min(0.6, h.n / 20) : 0, prior = Math.min(0.97, Math.max(0.03, (1 - hw) * pf + hw * ph));
+    const lg = p => Math.log(p / (1 - p)), lo = lg(medPos) + (/^(ODI|T20I) /.test(st.pk || "") ? 0.6 : 0.3) * lg(prior);
+    med = Math.min(0.97, Math.max(0.03, 1 / (1 + Math.exp(-lo))));
+    strength = { prior, formA: fA, formB: fB, h2h: h, txt: `strength: ${X.t[bat]} won ${fA.w}/${fA.n}, ${X.t[opp]} won ${fB.w}/${fB.n} (last 2 yrs), head-to-head ${h.w}/${h.n} (6 yrs) → ${Math.round(prior * 100)}% before the position` };
+  }
   const nextCp = L.cps.find(c => c >= now + 2);
-  return { pitch, nextCp, out, used, med, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
+  return { pitch, nextCp, out, used, med, medPos, strength, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
 }
 // back now, lock later: lay the same team when its price has come in to the fair price — equal profit either way
 function lockPlan(entry, fair) { if (!(entry > 1 && fair > 1 && fair < entry)) return null; return { at: +fair.toFixed(2), layStake: entry / fair, profit: entry / fair - 1 }; }
@@ -515,6 +530,8 @@ function crexMatchRows(docs, cps) {
   return out;
 }
 
+(async function () { const setTimeout = () => 0, setInterval = () => 0;
+  const SERIES = {"IPL": "indian-premier-league-2026-1PW", "BBL": "big-bash-league-2025-26-1VD", "WBBL": "womens-big-bash-league-2026-2KG", "BPL": "bangladesh-premier-league-2025-26-1ZC", "CPL": "caribbean-premier-league-2025-1QO", "PSL": "pakistan-super-league-2026-2BK", "LPL": "lanka-premier-league-2026-1SY", "ILT20": "international-league-t20-2026-2GZ", "Syed Mushtaq Ali Trophy": "syed-mushtaq-ali-trophy-elite-2026-2K9", "SA20": "sa20-league-2025-26-1QU", "Major League Cricket": "major-league-cricket-2026-1YH", "CSA T20 Challenge": "csa-t20-challenge-2025-1ZE", "T20 Blast Women": "t20-blast-women-2025-1TV", "Women's Premier League": "womens-premier-league-2026-21I", "Women's CPL": "womens-caribbean-premier-league-2025-1UZ", "Nepal Premier League": "nepal-premier-league-2026-2LV", "Global T20 Canada": "global-t20-canada-2026-2O5", "Oman D20": "oman-d20-league-2025-26-28P", "Shpageeza": "shpageeza-cricket-league-2026-2K2", "Pakistan National T20": "pakistan-national-t20-2026-2EX", "Legends League": "legends-league-cricket-2026-2F1", "Champions T20 Cup": "champions-t20-cup-2024-1NO", "U19 Women's T20 World Cup": "u19-womens-t20-world-cup-2025-1NR", "Tamil Nadu PL": "tamil-nadu-premier-league-2026-2CX", "Kerala Cricket League": "kerala-cricket-league-t20-2026-2JO", "Mumbai T20": "mumbai-t20-league-2026-2C5", "Navi Mumbai PL": "navi-mumbai-premier-league-t20-2026-2GY", "Saurashtra Pro T20": "saurashtra-pro-t20-league-2025-1UL", "Bengal T20": "bengal-t20-league-2026-2EH", "Andhra Premier League": "andhra-premier-league-2026-2HM", "Uttarakhand Premier League": "uttarakhand-premier-league-2026-2N8", "Abu Dhabi T10": "abu-dhabi-t10-league-2026-2IO", "European Cricket League": "european-cricket-league-2025-1R4", "National Cricket T10": "national-cricket-t10-league-2025-1Y5", "Vincy Premier T10": "vincy-premier-t10-league-2025-1RJ", "Super Smash Men": "super-smash-2025-26-1XN", "Super Smash Women": "womens-super-smash-2025-26-1XM", "T20 Blast Men": "t20-blast-2025-1PJ", "Maharaja Trophy": "maharaja-t20-trophy-2026-2E3", "UP T20": "uttar-pradesh-t20-league-2026-2J2", "Delhi Premier League": "delhi-premier-t20-league-2026-2E4", "Delhi Premier League Women": "womens-delhi-premier-league-2026-2L9", "Emerging Asia Cup": "mens-asia-cup-rising-stars-2026-2O8"};
   const FEED = 'https://content.crickapi.com/commentary/v1/getBallFeeds';
   const FEED_H = { 'Version': '96.0.0', 'cc': 'IN', 'authorization': 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImV4cGlyZXNJbiI6IjM2NWQifQ.eyJ0aW1lIjoxNjYwMDQ2NjIwMDAwfQ.bTEmMWlR7hLRUHxPPq6-1TP7cuuW7m6sZ9jcdbYzLRA', 'Accept': 'application/json, text/plain, */*', 'Content-Type': 'application/json' };
   const FILT = { highlights: false, overs: false, wickets: false, sixes: false, fours: false, firstInning: false, secondInning: false, milestones: false, thirdInning: false, fourthInning: false };
@@ -582,6 +599,162 @@ function crexMatchRows(docs, cps) {
   const venueOf = h => ((h || '').match(/"location"\s*:\s*\{[^}]*?"name"\s*:\s*"([^"]+)"/) || [])[1] || '';
   async function matchVenue(link) { try { return venueOf(await gxa('https://crex.com' + link)); } catch (e) { return ''; } }
   function gxa(url) { return new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url, onload: r => res(r.responseText), onerror: rej, ontimeout: rej, timeout: 15000 })); }
+  let homeC = null; const homePage = async () => { if (!homeC || Date.now() - homeC.t > 3600e3) homeC = { t: Date.now(), h: await gxa('https://crex.com/') }; return homeC.h; };
+  // every morning (from 6 am), in whatever page Chrome opens first: bring EVERY league's history up to yesterday — no match needs to be open
+  const dayKey = () => { const d = new Date(); if (d.getHours() < 6) d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+  // ===== internationals (ODI / T20I, men + women): every series CREX lists on its front page, live page and the national teams' pages =====
+  const NOT_INTL = /premier-league|super-league|big-bash|\bleague\b|-league-|t20-blast|smash|hundred|ranji|duleep|hazare|mushtaq|deodhar|county|plunket|sheffield|marsh-cup|u-?19|under-19|-a-tour|tour-of-[a-z-]+-a-|a-team|lions|emerging|legends|masters|academy|t10|sixty|-xi-|warm-?up|practice|unofficial|youth|-ncl-|trophy-elite|csa-|super-50|national-t20|cup-of-nations-a/i;
+  async function intlUpdate(force) {
+    const g = 'intl_upd'; let c = {}; try { c = JSON.parse(GM_getValue(g) || '{}'); } catch (e) { }
+    if (!force && c.at && Date.now() - c.at < 3 * 3600e3) return; c.done = c.done || {}; c.teams = c.teams || []; c.at = Date.now(); GM_setValue(g, JSON.stringify(c));
+    const series = new Set(), addSer = h => { for (const l of (h || '').match(/\/series\/[a-z0-9-]+/gi) || []) { const s = l.slice(8); if (!NOT_INTL.test(s)) series.add(s); } };
+    try { addSer(await homePage()); } catch (e) { }
+    try { addSer(await gxa('https://crex.com/cricket-live-score')); } catch (e) { }
+    for (const tl of c.teams.slice(0, 30)) { try { const h = await gxa('https://crex.com' + tl + '/matches'); const ss = (h.match(/\/series\/[a-z0-9-]+/gi) || []).slice(0, 8); addSer(ss.join(' ')); } catch (e) { } }
+    const today = Math.floor((Date.now() + 5.5 * 3600e3) / 864e5) - 10957; let fetched = 0, added = 0;
+    for (const ser of series) { if (fetched >= 40) break; let html = ''; try { html = await gxa('https://crex.com/series/' + ser + '/matches'); } catch (e) { continue; }
+      for (const tl of new Set(html.match(/\/team\/[a-z0-9-]+/gi) || [])) if (!/-a$|-a-|u-?19|lions|emerging|xi$/i.test(tl) && !c.teams.includes(tl)) c.teams.push(tl);   // remember national sides for tomorrow
+      for (const l of new Set(html.match(/\/cricket-live-score\/[a-z0-9-]+/gi) || [])) { if (fetched >= 40) break; const key = l.split('-').pop(); if (c.done[key]) continue;
+        const ms = l.slice(20), teams = (ms.match(/^(.+?)-vs-(.+?)-\d+(?:st|nd|rd|th|only)-/) || []).slice(1);
+        const fm = /-odi-/i.test(ms) ? 'ODI' : /-t20i?-/i.test(ms) ? 'T20I' : null;
+        if (!fm || teams.length < 2 || teams.some(t => /-a$|-l$|u19|-xi$/.test(t))) { c.done[key] = 1; continue; }
+        const women = /women|wmn/i.test(ser + ms) || teams.every(t => /w$/.test(t)), pk = fm + (women ? ' Women' : ' Men'), L = T.P[pk]; if (!L || !L.X) { c.done[key] = 1; continue; }
+        upd.txt = `updating ${pk} history from CREX… (${fetched + 1})`; fetched++;
+        const first = await gpost(FEED, JSON.stringify({ matchKey: key, lastDocId: null, filters: {}, lang: 'en' }));
+        const fa = (first && bigArray(first)) || [], ids = docIds(fa); if (!ids.length) continue;
+        const d0 = Math.floor((Math.max(...ids) + 5.5 * 3600e3) / 864e5) - 10957;
+        if (d0 <= (BUILT_MAX[pk] || 0) - 1 || d0 < today - 400) { if (fa.some(d => d.type === 'wc')) c.done[key] = 1; continue; }   // already in the built-in history
+        const docs = await matchDocs(key); if (!docs.length || !docs.some(d => d.type === 'wc')) continue;   // not finished: next time
+        const rows = crexMatchRows(docs, L.cps); c.done[key] = 1;
+        if (rows) { const vn = await matchVenue(l); rows.forEach(r => { r.venue = vn; });
+          let u2 = {}; try { u2 = JSON.parse(GM_getValue('upd_' + pk) || '{}'); } catch (e) { } u2.rows = (u2.rows || []).concat(rows); u2.done = u2.done || {}; u2.done[key] = 1;
+          GM_setValue('upd_' + pk, JSON.stringify(u2)); added += mergeRows(pk, rows) / 2; mergePlayers(pk, rows); }
+        GM_setValue(g, JSON.stringify(c)); } }
+    c.txt = `internationals: +${added} matches from CREX`; GM_setValue(g, JSON.stringify(c)); if (added) upd.txt = c.txt;
+    return added;
+  }
+  try { window.cbIntl = intlUpdate; } catch (e) { }
+  async function dailyAll() {
+    if (window.top !== window.self || GM_getValue('daily_done') === dayKey()) return;
+    if (Date.now() - (+GM_getValue('daily_lock') || 0) < 20 * 60e3) return;          // another tab is already doing it
+    GM_setValue('daily_lock', String(Date.now()));
+    let n0 = 0, n1 = 0; for (const pk in SERIES) { try { n0 += (JSON.parse(GM_getValue('upd_' + pk) || '{}').rows || []).length; } catch (e) { } }
+    try { await intlUpdate(true); } catch (e) { } GM_setValue('daily_lock', String(Date.now()));
+    for (const pk of Object.keys(SERIES)) { await updateLeague(pk, true); GM_setValue('daily_lock', String(Date.now())); }
+    for (const pk of Object.keys(PSEAS)) { await playerBackfill(pk, 40); GM_setValue('daily_lock', String(Date.now())); }
+    for (const pk in SERIES) { try { n1 += (JSON.parse(GM_getValue('upd_' + pk) || '{}').rows || []).length; } catch (e) { } }
+    GM_setValue('daily_done', dayKey()); GM_setValue('daily_summary', `history updated ${new Date().toLocaleString()} · +${(n1 - n0) / 2} new matches today · ${n1 / 2} added since the built-in data`);
+  }
+
+  // ===== player history from CREX: every batter's runs in this league's recent seasons (Cricsheet player data stops years ago for many leagues) =====
+  const PSEAS = {"IPL": ["indian-premier-league-2008-8B", "indian-premier-league-2009-8F", "indian-premier-league-2010-8I", "indian-premier-league-2011-8Q", "indian-premier-league-2012-9O", "indian-premier-league-2013-AM", "indian-premier-league-2014-B0", "indian-premier-league-2015-D3", "indian-premier-league-2016-C1", "indian-premier-league-2017-CM", "indian-premier-league-2018-9", "indian-premier-league-2019-43", "indian-premier-league-2020-7W", "indian-premier-league-2021-L3", "indian-premier-league-2022-10I", "indian-premier-league-2023-19W", "indian-premier-league-2024-1IR", "indian-premier-league-2025-1PD", "indian-premier-league-2026-1PW"], "BBL": ["big-bash-league-2011-8D", "big-bash-league-2012-13-A5", "big-bash-league-2013-14-AF", "big-bash-league-2014-15-AZ", "big-bash-league-2015-16-B3", "big-bash-league-2016-17-BA", "big-bash-league-2017-18-CE", "big-bash-league-2018-19-32", "big-bash-league-2019-20-52", "big-bash-league-2020-21-IE", "big-bash-league-2021-22-NB", "big-bash-league-2022-23-13T", "big-bash-league-2023-24-1FN", "big-bash-league-2024-25-1MV", "big-bash-league-2025-26-1VD"], "WBBL": ["womens-big-bash-league-2015-2016-I6", "womens-big-bash-league-2017-18-HY", "womens-big-bash-league-2018-19-31", "womens-big-bash-league-2019-4L", "womens-big-bash-league-2020-J2", "womens-big-bash-league-2021-NC", "womens-big-bash-league-2022-147", "womens-big-bash-league-2023-1FO", "womens-big-bash-league-2024-1MS", "womens-big-bash-league-2025-1W0", "womens-big-bash-league-2026-2KG"], "BPL": ["bangladesh-premier-league-2012-D4", "bangladesh-premier-league-2013-DP", "bangladesh-premier-league-2015-EG", "bangladesh-premier-league-2016-EH", "bangladesh-premier-league-2017-EM", "bangladesh-premier-league-2019-7R", "bangladesh-premier-league-2019-20-3A", "bangladesh-premier-league-2022-ZL", "bangladesh-premier-league-2023-19Z", "bangladesh-premier-league-2024-1IE", "bangladesh-premier-league-2024-25-1OV", "bangladesh-premier-league-2025-26-1ZC"], "CPL": ["caribbean-premier-league-2013-DV", "caribbean-premier-league-2014-EN", "caribbean-premier-league-2015-EO", "caribbean-premier-league-2016-ES", "caribbean-premier-league-2017-ET", "caribbean-premier-league-2018-2C", "caribbean-premier-league-2019-4W", "caribbean-premier-league-2020-I4", "caribbean-premier-league-2021-M2", "caribbean-premier-league-2022-11H", "caribbean-premier-league-2023-1DG", "caribbean-premier-league-2024-1JH", "caribbean-premier-league-2025-1QO"], "PSL": ["pakistan-super-league-2016-F6", "pakistan-super-league-2017-F7", "pakistan-super-league-2018-1F", "pakistan-super-league-2019-3Q", "pakistan-super-league-2020-81", "pakistan-super-league-2021-K6", "pakistan-super-league-2022-XA", "pakistan-super-league-2023-15P", "pakistan-super-league-2024-1ID", "pakistan-super-league-2025-1NG", "pakistan-super-league-2026-2BK"], "LPL": ["lanka-premier-league-2020-I5", "lanka-premier-league-2021-NA", "lanka-premier-league-2022-13P", "lanka-premier-league-2023-1D9", "lanka-premier-league-2024-1JQ", "lanka-premier-league-2026-1SY"], "ILT20": ["international-league-t20-2023-16N", "international-league-t20-2024-1GO", "international-league-t20-2025-26-1U5", "international-league-t20-2025-1LL", "international-league-t20-2026-2GZ"], "Syed Mushtaq Ali Trophy": ["syed-mushtaq-ali-trophy-2022-15E", "syed-mushtaq-ali-trophy-2023-1G3", "syed-mushtaq-ali-trophy-2024-1M2", "syed-mushtaq-ali-trophy-elite-2025-1VB", "syed-mushtaq-ali-trophy-elite-2026-2K9"], "SA20": ["sa20-league-2023-171", "sa20-league-2024-1GP", "sa20-league-2025-26-1QU", "sa20-league-2025-1LZ"], "Major League Cricket": ["major-league-cricket-2023-1CI", "major-league-cricket-2024-1JP", "major-league-cricket-2025-1RT", "major-league-cricket-2026-1YH"], "CSA T20 Challenge": ["csa-t20-challenge-2022-23-17G", "csa-t20-challenge-2024-1JZ", "csa-t20-challenge-2024-25-1ND", "csa-t20-challenge-2025-1ZE"], "T20 Blast Women": ["t20-blast-women-2025-1TV"], "Women's Premier League": ["womens-premier-league-2023-1BJ", "womens-premier-league-2024-1IW", "womens-premier-league-2025-1PK", "womens-premier-league-2026-21I"], "Women's CPL": ["womens-caribbean-premier-league-2022-11I", "womens-caribbean-premier-league-2023-1FT", "womens-caribbean-premier-league-2025-1UZ"], "Nepal Premier League": ["nepal-premier-league-2024-1NY", "nepal-premier-league-2025-1XV", "nepal-premier-league-2026-2LV"], "Global T20 Canada": ["global-t20-canada-2019-4P", "global-t20-canada-2023-1FK", "global-t20-canada-2024-1M0", "global-t20-canada-2026-2O5"], "Oman D20": ["oman-d20-league-2021-22-XN", "oman-d20-league-2023-1B7", "oman-d20-league-2023-24-1HZ", "oman-d20-league-2025-1XC", "oman-d20-league-2025-26-28P"], "Shpageeza": ["shpageeza-cricket-league-2020-IM", "shpageeza-cricket-league-2022-13W", "shpageeza-cricket-league-2024-1NE", "shpageeza-cricket-league-2025-1W5", "shpageeza-cricket-league-2026-2K2"], "Pakistan National T20": ["pakistan-national-t20-2025-1NK", "pakistan-national-t20-2026-2EX"], "Legends League": ["legends-league-cricket-2022-Z1", "legends-league-cricket-2022-23-15D", "legends-league-cricket-2023-1BW", "legends-league-cricket-2023-24-1IH", "legends-league-cricket-2024-1O5", "legends-league-cricket-2026-2F1"], "Champions T20 Cup": ["champions-t20-cup-2024-1NO"], "U19 Women's T20 World Cup": ["u19-womens-t20-world-cup-2023-16X", "u19-womens-t20-world-cup-2025-1NR"], "Tamil Nadu PL": ["tamil-nadu-premier-league-2021-LV", "tamil-nadu-premier-league-2022-130", "tamil-nadu-premier-league-2023-1BU", "tamil-nadu-premier-league-2024-1JM", "tamil-nadu-premier-league-2025-1U9", "tamil-nadu-premier-league-2026-2CX"], "Kerala Cricket League": ["kerala-cricket-league-t20-2024-1O2", "kerala-cricket-league-t20-2025-1VJ", "kerala-cricket-league-t20-2026-2JO"], "Mumbai T20": ["mumbai-t20-league-2025-1TN", "mumbai-t20-league-2026-2C5"], "Navi Mumbai PL": ["navi-mumbai-premier-league-t20-2026-2GY"], "Saurashtra Pro T20": ["saurashtra-pro-t20-league-2025-1UL"], "Bengal T20": ["bengal-t20-league-2026-2EH"], "Andhra Premier League": ["andhra-premier-league-2026-2HM"], "Uttarakhand Premier League": ["uttarakhand-premier-league-2026-2N8"], "Abu Dhabi T10": ["abu-dhabi-t10-2021-SE", "abu-dhabi-t10-league-2023-1I8", "abu-dhabi-t10-league-2024-1M7", "abu-dhabi-t10-league-2025-1QT", "abu-dhabi-t10-league-2026-2IO"], "European Cricket League": ["european-cricket-league-2025-1R4"], "National Cricket T10": ["national-cricket-t10-league-2025-1Y5"], "Vincy Premier T10": ["vincy-premier-t10-league-2025-1RJ"], "Super Smash Men": ["super-smash-2025-26-1XN"], "Super Smash Women": ["womens-super-smash-2025-26-1XM"], "T20 Blast Men": ["t20-blast-2025-1PJ"], "Maharaja Trophy": ["maharaja-t20-trophy-2023-1GZ", "maharaja-t20-trophy-2024-1MF", "maharaja-t20-trophy-2025-1WC", "maharaja-t20-trophy-2026-2E3"], "UP T20": ["uttar-pradesh-t20-league-2023-1HI", "uttar-pradesh-t20-league-2024-1MT", "uttar-pradesh-t20-league-2025-1VI", "uttar-pradesh-t20-league-2026-2J2"], "Delhi Premier League": ["delhi-premier-t20-league-2024-1NF", "delhi-premier-t20-league-2025-1VL", "delhi-premier-t20-league-2026-2E4"], "Delhi Premier League Women": ["womens-delhi-premier-t20-league-2024-1NP", "womens-delhi-premier-league-2026-2L9"], "Emerging Asia Cup": ["mens-asia-cup-rising-stars-2026-2O8"]};
+  function mergePlayers(pk, rows) {
+    if (!T.B) T.B = {}; const Bl = T.B[pk] || (T.B[pk] = { p: [], t: [], v: [], r: [] }); let n = 0;
+    const have = new Set(Bl.r.map(r => r[0] + '|' + r[1] + '|' + r[5]));
+    const ix = (arr, x) => { let i = arr.indexOf(x); if (i < 0) { arr.push(x); i = arr.length - 1; } return i; };
+    const vi = ix(Bl.v, '');
+    const pIndex = (name) => { const parts = name.trim().split(/\s+/), sur = parts[parts.length - 1].toLowerCase(), ini = parts[0][0].toLowerCase();
+      let i = Bl.p.findIndex(p => { const q = p.split(' '); return q[q.length - 1].toLowerCase() === sur && p[0].toLowerCase() === ini; }); if (i < 0) { Bl.p.push(name); i = Bl.p.length - 1; } return i; };
+    for (const r of rows) { if (!r.pl) continue; const ti = ix(Bl.t, r.team), oi = ix(Bl.t, r.opp);
+      for (const b of r.pl) { const pi = pIndex(b.name), k = [r.day, pi, r.inn].join('|'), k2 = [r.day - 1, pi, r.inn].join('|'), k3 = [r.day + 1, pi, r.inn].join('|');
+        if (have.has(k) || have.has(k2) || have.has(k3)) continue; have.add(k); Bl.r.push([r.day, pi, ti, oi, ix(Bl.v, r.venue || ''), r.inn, b.runs, b.out, r.toss]); n++; } }
+    return n; }
+  for (const pk in PSEAS) { try { const c = JSON.parse(GM_getValue('pupd_' + pk) || 'null'); if (c && c.rows) mergePlayers(pk, c.rows); } catch (e) { } }
+  const pRun = {}, pLast = {};
+  async function playerBackfill(pk, max) {
+    if (!PSEAS[pk] || pRun[pk] || Date.now() - (pLast[pk] || 0) < 5 * 60e3) return; pRun[pk] = 1; pLast[pk] = Date.now();
+    let c = {}; try { c = JSON.parse(GM_getValue('pupd_' + pk) || '{}'); } catch (e) { } c.done = c.done || {}; c.rows = c.rows || [];
+    const cps = (T.P[pk] && T.P[pk].cps) || [6, 10, 12, 15, 20]; let got = 0;
+    try {
+      for (const ser of PSEAS[pk].slice().reverse()) { if (got >= max) break; let html = ''; try { html = await gxa('https://crex.com/series/' + ser + '/matches'); } catch (e) { continue; }
+        for (const l of new Set(html.match(/\/cricket-live-score\/[a-z0-9-]+/gi) || [])) { if (got >= max) break; const k = l.split('-').pop(); if (c.done[k]) continue;
+          const docs = await matchDocs(k); got++; if (!docs.length || !docs.some(d => d.type === 'wc')) continue;
+          const rows = crexMatchRows(docs, cps); c.done[k] = 1;
+          if (rows) { const vn = await matchVenue(l); const slim = rows.map(r => ({ day: r.day, team: r.team, opp: r.opp, inn: r.inn, toss: r.toss, pl: r.pl, venue: vn })); c.rows.push(...slim); mergePlayers(pk, slim); }
+          if (got % 5 === 0) GM_setValue('pupd_' + pk, JSON.stringify(c)); } }
+      GM_setValue('pupd_' + pk, JSON.stringify(c));
+    } catch (e) { } finally { delete pRun[pk]; }
+  }
+  // every day: save yesterday's log + all calls + learned odds moves as ONE file in Downloads (cricket_bot_daily_<date>.json) for the daily analysis
+  function dailyExport() {
+    if (window.top !== window.self) return; const today = dayKey(); if (GM_getValue('exp_done') === today) return;
+    if (Date.now() - (+GM_getValue('exp_lock') || 0) < 10 * 60e3) return; GM_setValue('exp_lock', String(Date.now()));
+    const since = GM_getValue('exp_since') || '2000-01-01T00:00:00Z'; let log = GM_getValue('log') || []; if (typeof log === 'string') { try { log = JSON.parse(log); } catch (e) { log = []; } }
+    const rows = log.filter(r => String(r[0]) > since), now = new Date().toISOString();
+    const pick = k => { try { return JSON.parse(GM_getValue(k) || '[]'); } catch (e) { return []; } };
+    const data = JSON.stringify({ v: 1, made: now, since, version: (typeof GM_info !== 'undefined' && GM_info.script.version) || '', logHeader: 'time,market,inn,balls,runs,wkts,target,kind,name,no,noRate,yes,yesRate,status,fair_median,p_no,p_yes,call', log: rows, calls: pick('bets'), moves: pick('moves'), sessMoves: pick('sessMoves') });
+    try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' })); a.download = 'cricket_bot_daily_' + today + '.json'; (document.body || document.documentElement).appendChild(a); a.click(); a.remove();
+      GM_setValue('exp_done', today); GM_setValue('exp_since', now); } catch (e) { }
+  }
+  setTimeout(() => { try { dailyExport(); } catch (e) { } }, 60000);
+  setInterval(() => { try { dailyExport(); } catch (e) { } }, 30 * 60e3);
+  setTimeout(() => { dailyAll().catch(() => { }); }, 20000);
+  setInterval(() => { dailyAll().catch(() => { }); }, 30 * 60e3);
+
+  // ---- settle calls whose tab was closed: read the result from CREX ball-by-ball (runs with the daily job and every 30 min) ----
+  const nm2 = x => (x || '').toLowerCase().replace(/[^a-z ]/g, '').trim();
+  const samePl = (a, b) => { const A = nm2(a).split(' '), B = nm2(b).split(' '); return A.length && B.length && A[A.length - 1] === B[B.length - 1] && A[0][0] === B[0][0]; };
+  async function settleClosed() {
+    let bets = []; try { bets = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
+    let changed = 0;
+    for (const b of bets) if (b.res === 'missed' && /tab closed/.test(b.final || '')) { b.res = null; b.final = null; changed++; }   // earlier versions gave up on these
+    const todo = bets.filter(b => !b.res && Date.now() - (Date.parse(b.t) || 0) > 20 * 60e3);
+    const byKey = {};
+    for (const b of todo) { const url = GM_getValue('crex_' + b.mid); if (!url) continue; const k = url.split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); (byKey[k] = byKey[k] || []).push(b); }
+    for (const [k, list] of Object.entries(byKey)) {
+      const docs = await matchDocs(k); if (!docs.length) continue;
+      const done = docs.some(d => d.type === 'wc');
+      const balls = inn => docs.filter(d => d.type === 'b' && d.inning === inn - 1 && typeof d.s === 'string' && /^\d+\/\d+$/.test(d.s)).map(d => { const [o, x] = String(d.o).split('.'); return { i: (+o) * 6 + (+(x || 0)), r: +d.s.split('/')[0], id: d.id }; }).sort((a, b) => a.id - b.id);
+      for (const b of list) {
+        if (b.type === 'session') { const bl = balls(b.inn); if (!bl.length) continue; const last = bl[bl.length - 1];
+          const ended = done || docs.some(d => d.type === 'b' && d.inning === b.inn);   // later innings started = this one is over
+          let h = null; for (const x of bl) if (x.i <= b.e) h = x; if (!(last.i >= b.e || ended)) continue; const fin = last.i >= b.e ? h : last; if (!fin) continue;
+          b.final = fin.r; b.res = b.side === 'NO' ? (fin.r < b.line ? 'won' : 'lost') : (fin.r >= b.line ? 'won' : 'lost'); changed++; }
+        if (b.type === 'player') { const w = docs.find(d => d.type === 'w' && d.inning === b.inn - 1 && samePl(d.player, b.name));
+          let runs = w ? +w.r : null;
+          if (runs == null && (done || docs.some(d => d.type === 'b' && d.inning === b.inn))) { const os = docs.filter(d => d.type === 'o' && d.inning === b.inn - 1).sort((a, c) => c.id - a.id)[0];
+            if (os) { if (samePl(os.p1, b.name)) runs = parseInt(os.s1); else if (samePl(os.p2, b.name)) runs = parseInt(os.s2); } }
+          if (runs == null || isNaN(runs)) continue; b.final = runs; b.res = b.side === 'YES' ? (runs >= b.line ? 'won' : 'lost') : (runs < b.line ? 'won' : 'lost'); changed++; }
+        if (b.type === 'match' && done) { const wc = docs.find(d => d.type === 'wc'); const nmT = {}; docs.forEach(d => { if (/^(tm|tc|ic2)$/.test(d.type) && d.tf && d.n) nmT[d.tf] = d.n; if (d.type === 'o' && d.tfkey && d.team) nmT[d.tfkey] = d.team; });
+          const wn = nmT[wc.winner] || (wc.c || '').split(' won')[0]; if (!wn) continue; const t1 = nm2(wn), t2 = nm2(b.team);
+          b.final = wn + ' won'; b.res = (t1 && t2 && (t1.includes(t2.split(' ')[0]) || t2.includes(t1.split(' ')[0]))) ? 'won' : 'lost'; changed++; }
+      }
+    }
+    if (changed) { let cur = []; try { cur = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { }
+      const map = new Map(bets.map(b => [b.k, b])); GM_setValue('bets', JSON.stringify(cur.map(b => { const n = map.get(b.k); const reopen = b.res === 'missed' && /tab closed/.test(b.final || ''); return n && (!b.res || reopen) ? n : b; }))); }
+  }
+  window.__cbSettle = settleClosed;
+  setTimeout(() => { settleClosed().catch(() => { }); }, 45000);
+  setInterval(() => { settleClosed().catch(() => { }); }, 30 * 60e3);
+  // ===== SYNC: PC and phone share one record of GOOD BET / ALL-IN calls =====
+  const bkey = b => b.k || [b.mid, b.type, b.label, b.side || '', b.tier || 'all-in'].join('|');
+  const gx = (method, url, data) => new Promise((ok, no) => GM_xmlhttpRequest({ method, url, data, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, timeout: 20000, onload: r => ok(r), onerror: no, ontimeout: no }));
+  // shared channel for THIS user's PC + phone (built into both files, nothing to set up). ntfy.sh keeps messages 12 h, and each device keeps its own full copy,
+  // so every call ends up on both devices as long as each is opened at least once every 12 h of the other's last change
+  const SYNC = 'https://ntfy.sh/' + (GM_getValue('sync_topic') || 'cbsync-a7efc0152ba2100994960a23');
+  async function syncBets() {
+    if (!/ntfy\.sh\/cbsync-/.test(SYNC)) { GM_setValue('sync_err', 'off on this device'); return; }
+    let local = []; try { local = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
+    const r = await gx('GET', SYNC + '/json?poll=1&since=all');
+    if (r.status !== 200) { GM_setValue('sync_err', 'sync server answered ' + r.status); return; }
+    let remote = []; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) remote = remote.concat(JSON.parse(m.message).b || []); } catch (e) { } }
+    const M = new Map();
+    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; const o = M.get(k); if (!o || (!o.res && b.res)) M.set(k, b); }
+    const merged = [...M.values()].sort((a, b) => (a.t || 0) - (b.t || 0)).slice(-1500);
+    if (merged.length !== local.length || merged.filter(b => b.res).length !== local.filter(b => b.res).length) GM_setValue('bets', JSON.stringify(merged));
+    // publish when something changed (or every 10 h so the other device always finds the full list)
+    const hash = merged.length + ':' + merged.filter(b => b.res).length + ':' + (merged.length ? merged[merged.length - 1].k : '');
+    if (hash !== GM_getValue('sync_hash') || Date.now() - (+GM_getValue('sync_pub') || 0) > 10 * 3600e3) {
+      const send = merged.slice(-300), chunks = []; let cur = [];
+      for (const b of send) { cur.push(b); if (JSON.stringify({ b: cur }).length > 3800) { cur.pop(); if (cur.length) chunks.push(cur); cur = [b]; } }
+      if (cur.length) chunks.push(cur);
+      for (const ch of chunks) await gx('POST', SYNC, JSON.stringify({ b: ch }));
+      GM_setValue('sync_hash', hash); GM_setValue('sync_pub', String(Date.now())); }
+    GM_setValue('sync_at', Date.now()); GM_setValue('sync_err', '');
+  }
+  setTimeout(() => { syncBets().catch(e => { GM_setValue('sync_err', 'no connection to the sync server'); }); }, 8000);
+  setInterval(() => { syncBets().catch(e => { GM_setValue('sync_err', 'no connection to the sync server'); }); }, 60e3);
+  // ===== A / U19 / Lions / women's second-XI history: read BOTH sides' own CREX matches (any opponent, all years), 6 at a time =====
   function aSave(rows, done) {   // merge into the shared store (several tabs may read at once)
     let c = {}; try { c = JSON.parse(GM_getValue('ateam') || '{}'); } catch (e) { } if ((c.rows || []).some(r => !r.mk)) c = {};
     c.rows = c.rows || []; c.done = c.done || {}; const have = new Set(c.rows.map(r => r.mk + '|' + r.inn));
@@ -633,12 +806,22 @@ function crexMatchRows(docs, cps) {
   async function pullATeam() { if (Date.now() - (+GM_getValue('ateam_pull') || 0) < 20 * 60e3) return; GM_setValue('ateam_pull', String(Date.now()));
     try { const j = JSON.parse(await gxa(REPO_RAW + 'data/ateam.json?t=' + Date.now())); if (j && j.rows && j.at > (+GM_getValue('ateam_at') || 0)) { aSave(j.rows, j.done || {}); GM_setValue('ateam_at', String(j.at)); } } catch (e) { } }
   setTimeout(() => { pullATeam(); }, 1500); setInterval(() => { pullATeam(); }, 20 * 60e3);
+  try { window.cbARead = aRead; } catch (e) { }
+  setTimeout(() => { aPreload().catch(() => { }); }, 5000);   // the moment any bot page opens: preload every live/upcoming match's team history
+  setInterval(() => { aPreload().catch(() => { }); }, 15 * 60e3);
 
-(async () => {
-  GM_setValue('apre_lock', '0'); const t0 = Date.now();
-  await Promise.race([aPreload(), new Promise(r => setTimeout(r, 40 * 60e3))]);   // at most 40 minutes per run
+  const t0 = Date.now(), day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  if (G.full_done !== day) {   // once a day: leagues + internationals + players
+    G.daily_done = ''; G.daily_lock = '0';
+    try { await Promise.race([dailyAll(), new Promise(r => global.setTimeout(r, 25 * 60e3))]); } catch (e) { console.log('daily', e); }
+    G.full_done = day;
+    const s = JSON.stringify(T); fs.writeFileSync(D + 'data.json', s); fs.writeFileSync(D + 'version.txt', require('crypto').createHash('md5').update(s).digest('hex').slice(0, 10));
+    console.log('daily update done', ((Date.now() - t0) / 60e3).toFixed(1), 'min');
+  }
+  G.apre_lock = '0';
+  await Promise.race([aPreload(), new Promise(r => global.setTimeout(r, 15 * 60e3))]);
   let c = {}; try { c = JSON.parse(G.ateam || '{}'); } catch (e) { }
-  fs.writeFileSync(STORE, JSON.stringify({ ateam: G.ateam, apre_done: G.apre_done }));
-  fs.writeFileSync(__dirname + '/../data/ateam.json', JSON.stringify({ at: Date.now(), rows: c.rows || [], done: c.done || {} }));
-  console.log('rows', (c.rows || []).length, 'minutes', ((Date.now() - t0) / 60e3).toFixed(1)); process.exit(0);
+  fs.writeFileSync(D + 'ateam.json', JSON.stringify({ at: Date.now(), rows: c.rows || [], done: c.done || {} }));
+  const keep = {}; for (const k in G) if (!/^(bets|sync|hub|pulse)/.test(k)) keep[k] = G[k]; fs.writeFileSync(STORE, JSON.stringify(keep));
+  console.log('ateam rows', (c.rows || []).length, 'total min', ((Date.now() - t0) / 60e3).toFixed(1)); process.exit(0);
 })();
