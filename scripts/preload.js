@@ -813,8 +813,12 @@ function crexMatchRows(docs, cps) {
   const t0 = Date.now(), day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
   if (G.full_done !== day) {   // once a day: leagues + internationals + players
     G.daily_done = ''; G.daily_lock = '0';
-    try { await Promise.race([dailyAll(), new Promise(r => global.setTimeout(r, 25 * 60e3))]); } catch (e) { console.log('daily', e); }
-    G.full_done = day;
+    const cnt = () => { let n = 0; for (const k in T.P) if (T.P[k].X) n += T.P[k].X.r.length; return n; }, before = cnt();
+    let finished = false;
+    try { await Promise.race([dailyAll().then(() => { finished = true; }), new Promise(r => global.setTimeout(r, 25 * 60e3))]); } catch (e) { console.log('daily', e); }
+    if (finished) G.full_done = day;   // not finished: the next run (3 h later) carries on where this one stopped
+    console.log('innings added this run', cnt() - before, finished ? '(daily update complete)' : '(continues next run)');
+    for (const k in G) if (/^upd_/.test(k)) { try { const c = JSON.parse(G[k]); console.log(' ', k, (c.rows || []).length, 'rows', c.txt || ''); } catch (e) { } }
     const s = JSON.stringify(T); fs.writeFileSync(D + 'data.json', s); fs.writeFileSync(D + 'version.txt', require('crypto').createHash('md5').update(s).digest('hex').slice(0, 10));
     console.log('daily update done', ((Date.now() - t0) / 60e3).toFixed(1), 'min');
   }
