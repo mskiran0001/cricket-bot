@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.3
+// @version      11.4
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -454,12 +454,12 @@ function winCheck(st, pageText, opt) {
   if (medPos != null && bat >= 0 && opp >= 0) {
     const rate = (sel, since) => { let w = 0, n = 0; for (const r of X.r) { if (r[0] < since || r[RES] == null) continue; const s = sel(r); if (s == null) continue; n++; if (s) w++; } return { w, n }; };
     const fA = rate(r => r[1] === bat ? r[RES] === 1 : null, maxDay - 730), fB = rate(r => r[1] === opp ? r[RES] === 1 : null, maxDay - 730);
-    const h = rate(r => r[1] === bat && r[2] === opp ? r[RES] === 1 : r[1] === opp && r[2] === bat ? r[RES] !== 1 : null, maxDay - 2190);
+    const hs = r => r[1] === bat && r[2] === opp ? r[RES] === 1 : r[1] === opp && r[2] === bat ? r[RES] !== 1 : null; let h = rate(hs, maxDay - 2190), hAll = false; if (h.n < 5) { h = rate(hs, 0); hAll = true; }
     const ra = (fA.w + 1) / (fA.n + 2), rb = (fB.w + 1) / (fB.n + 2), pf = (ra * (1 - rb)) / (ra * (1 - rb) + rb * (1 - ra)), ph = (h.w + 1) / (h.n + 2);
     const hw = h.n >= 3 ? Math.min(0.6, h.n / 20) : 0, prior = Math.min(0.97, Math.max(0.03, (1 - hw) * pf + hw * ph));
     const lg = p => Math.log(p / (1 - p)), lo = lg(medPos) + (/^(ODI|T20I) /.test(st.pk || "") ? 0.6 : 0.3) * lg(prior);
     med = Math.min(0.97, Math.max(0.03, 1 / (1 + Math.exp(-lo))));
-    strength = { prior, formA: fA, formB: fB, h2h: h, txt: `strength: ${X.t[bat]} won ${fA.w}/${fA.n}, ${X.t[opp]} won ${fB.w}/${fB.n} (last 2 yrs), head-to-head ${h.w}/${h.n} (6 yrs) → ${Math.round(prior * 100)}% before the position` };
+    strength = { prior, formA: fA, formB: fB, h2h: h, txt: `strength: ${X.t[bat]} won ${fA.w}/${fA.n}, ${X.t[opp]} won ${fB.w}/${fB.n} (last 2 yrs), head-to-head ${h.w}/${h.n} (${hAll ? 'all time' : '6 yrs'}) → ${Math.round(prior * 100)}% before the position` };
   }
   const nextCp = L.cps.find(c => c >= now + 2);
   return { pitch, nextCp, out, used, med, medPos, strength, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
@@ -1270,7 +1270,9 @@ function crexMatchRows(docs, cps) {
             const recentRuns = past.slice(0, 10).map(x => x.runs); let best = null, bs = 0, second = 0;
             for (const [nm, i] of cand) { const rs = Bl.r.filter(r => r[1] === i).sort((a, b) => b[0] - a[0]).slice(0, 15).map(r => r[6]); const sc = recentRuns.filter(x => rs.includes(x)).length; if (sc > bs) { second = bs; bs = sc; best = i; } else if (sc > second) second = sc; }
             if (best == null && cand.length === 1) best = cand[0][1];
-            if (best == null && !past.length) { const ci = cand.filter(([nm]) => nm.toLowerCase().split(' ').some(w => w[0] === p.name.trim()[0].toLowerCase())); if (ci.length === 1) { best = ci[0][1]; bs = 3; second = 0; } }
+            if (best == null && bs < 3) {   // initials: "V Gunaratne" = RMVD Gunaratne (the V is inside the initials) — of those, the one with most innings
+              const i0 = p.name.trim()[0].toLowerCase(), ci = cand.filter(([nm]) => { const w = nm.toLowerCase().split(' '); return w.slice(0, -1).some(x => x[0] === i0 || (x === x.replace(/[^a-z]/g, '') && x.length <= 5 && x.includes(i0) && nm.split(' ')[0] === nm.split(' ')[0].toUpperCase())); });
+              if (ci.length) { ci.sort((a, b) => Bl.r.filter(r => r[1] === b[1]).length - Bl.r.filter(r => r[1] === a[1]).length); best = ci[0][1]; bs = 3; second = 0; } }
             if (best != null && (bs >= 3 && bs > second || cand.length === 1)) { const rows = Bl.r.filter(r => r[1] === best && r[6] >= cur), mx = Bl.r.reduce((m, r) => r[0] > m ? r[0] : m, 0);
               let wy = 0, wn = 0, cy = 0, cn = 0; for (const r of rows) { const w = r[0] >= mx - 3 * 365 ? 1 : 0.5; if (r[6] >= p.yes) { wy += w; cy++; } else if (r[6] < p.no && r[7]) { wn += w; cn++; } }
               if (cy + cn) fullH = { name: Bl.p[best], p: wy / (wy + wn), y: cy, n: cy + cn, total: Bl.r.filter(r => r[1] === best).length }; } } }

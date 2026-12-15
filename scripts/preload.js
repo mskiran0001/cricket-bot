@@ -426,12 +426,12 @@ function winCheck(st, pageText, opt) {
   if (medPos != null && bat >= 0 && opp >= 0) {
     const rate = (sel, since) => { let w = 0, n = 0; for (const r of X.r) { if (r[0] < since || r[RES] == null) continue; const s = sel(r); if (s == null) continue; n++; if (s) w++; } return { w, n }; };
     const fA = rate(r => r[1] === bat ? r[RES] === 1 : null, maxDay - 730), fB = rate(r => r[1] === opp ? r[RES] === 1 : null, maxDay - 730);
-    const h = rate(r => r[1] === bat && r[2] === opp ? r[RES] === 1 : r[1] === opp && r[2] === bat ? r[RES] !== 1 : null, maxDay - 2190);
+    const hs = r => r[1] === bat && r[2] === opp ? r[RES] === 1 : r[1] === opp && r[2] === bat ? r[RES] !== 1 : null; let h = rate(hs, maxDay - 2190), hAll = false; if (h.n < 5) { h = rate(hs, 0); hAll = true; }
     const ra = (fA.w + 1) / (fA.n + 2), rb = (fB.w + 1) / (fB.n + 2), pf = (ra * (1 - rb)) / (ra * (1 - rb) + rb * (1 - ra)), ph = (h.w + 1) / (h.n + 2);
     const hw = h.n >= 3 ? Math.min(0.6, h.n / 20) : 0, prior = Math.min(0.97, Math.max(0.03, (1 - hw) * pf + hw * ph));
     const lg = p => Math.log(p / (1 - p)), lo = lg(medPos) + (/^(ODI|T20I) /.test(st.pk || "") ? 0.6 : 0.3) * lg(prior);
     med = Math.min(0.97, Math.max(0.03, 1 / (1 + Math.exp(-lo))));
-    strength = { prior, formA: fA, formB: fB, h2h: h, txt: `strength: ${X.t[bat]} won ${fA.w}/${fA.n}, ${X.t[opp]} won ${fB.w}/${fB.n} (last 2 yrs), head-to-head ${h.w}/${h.n} (6 yrs) → ${Math.round(prior * 100)}% before the position` };
+    strength = { prior, formA: fA, formB: fB, h2h: h, txt: `strength: ${X.t[bat]} won ${fA.w}/${fA.n}, ${X.t[opp]} won ${fB.w}/${fB.n} (last 2 yrs), head-to-head ${h.w}/${h.n} (${hAll ? 'all time' : '6 yrs'}) → ${Math.round(prior * 100)}% before the position` };
   }
   const nextCp = L.cps.find(c => c >= now + 2);
   return { pitch, nextCp, out, used, med, medPos, strength, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
