@@ -257,6 +257,18 @@ function findTeam(X, ab, full) {
     if (sc > bs) { bs = sc; best = i; } });
   return best;
 }
+// strong sides: Elo rating from every result in this competition (last 6 years); top 6 (internationals) / top 3 (leagues) of the sides that played 10+ games in the last 4 years
+const _ss = {};
+function strongSides(pk) {
+  if (_ss[pk]) return _ss[pk]; const L = T.P && T.P[pk]; if (!L || !L.X) return (_ss[pk] = new Set());
+  const X = L.X, RES = 6 + 2 * L.cps.length, mx = X.r.reduce((m, r) => r[0] > m ? r[0] : m, 0), E = {}, G = {};
+  for (const r of X.r.filter(r => r[4] === 1 && r[RES] != null && r[0] > mx - 2190).sort((a, b) => a[0] - b[0])) {
+    const a = r[1], b = r[2], ea = E[a] || 1500, eb = E[b] || 1500, pa = 1 / (1 + Math.pow(10, (eb - ea) / 400)), s = r[RES] === 1 ? 1 : 0;
+    E[a] = ea + 24 * (s - pa); E[b] = eb - 24 * (s - pa); if (r[0] > mx - 1460) { G[a] = (G[a] || 0) + 1; G[b] = (G[b] || 0) + 1; } }
+  const FM = /^(india|australia|england|south africa|new zealand|pakistan|sri lanka|west indies|bangladesh|afghanistan|ireland|zimbabwe)/;   // internationals: rank the full members (associates mostly play each other, which inflates their rating)
+  const top = Object.keys(E).filter(k => (G[k] || 0) >= 10 && (!/^(ODI|T20I) /.test(pk) || FM.test(norm(X.t[k])))).sort((x, y) => E[y] - E[x]).slice(0, /^(ODI|T20I) /.test(pk) ? 6 : 3);
+  return (_ss[pk] = new Set(top.map(i => norm(X.t[i]))));
+}
 // grounds you have told me about (your read wins over thin data)
 const USER_GROUNDS = { visakhapatnam: 'batting' };
 // is this ground a batting or bowling ground? its 1st-innings totals (all grounds in the same city, last 4 years) vs the whole competition
@@ -347,6 +359,7 @@ function angleCheck(st, line, c, pageText) {
   const D = [];
   if (bat >= 0) D.push(['team', i => i.t === bat]);
   if (opp >= 0) D.push(['vs ' + X.t[opp], i => i.o === opp]);
+  if (opp >= 0) { const SS = strongSides(st.pk), oppStrong = SS.has(norm(X.t[opp])); if (SS.size) D.push([oppStrong ? 'vs strong sides' : 'vs weaker sides', i => SS.has(norm(X.t[i.o])) === oppStrong]); }
   if (ven >= 0) D.push(['venue', i => i.v === ven]);
   D.push([st.inn === 2 ? '2nd inns' : '1st inns', i => i.inn === st.inn]);
   if (toss !== null) D.push([TOSSN[toss], i => i.toss === toss]);
@@ -496,8 +509,10 @@ function playerAngles(st, p, cur, form, pageText) {
       const vt = norm(pageText || ''); const teamWords = new Set(Bl.t.flatMap(n => norm(n).split(' ')));
       const venOk = r => norm(Bl.v[r[4]]).split(' ').filter(w => w.length >= 6 && !teamWords.has(w) && !/stadium|cricket|ground|international|association|academy|national|memorial|county/.test(w)).some(w => vt.includes(w));
       const toss = tossFor(st, pageText, ti >= 0 ? Bl.t[ti] : '');
-      const PD = [[st.inn === 2 ? 'chasing' : 'batting 1st', r => r[5] === st.inn], ['venue', venOk]];
+      const vIx = findVenue({ t: Bl.t, v: Bl.v }, pageText || ''), venOk2 = r => vIx >= 0 ? r[4] === vIx : venOk(r);
+      const PD = [[st.inn === 2 ? 'chasing' : 'batting 1st', r => r[5] === st.inn], ['venue', venOk2]];
       if (oi >= 0) PD.push(['vs ' + Bl.t[oi], r => r[3] === oi]);
+      if (oi >= 0) { const SS = strongSides(st.pk), oS = SS.has(norm(Bl.t[oi])); if (SS.size) PD.push([oS ? 'vs strong sides' : 'vs weaker sides', r => SS.has(norm(Bl.t[r[3]])) === oS]); }
       if (toss !== null) PD.push([TOSSN[toss], r => r[8] === toss]);
       const W = [['', null, false], ['this season', r => r[0] > maxDay - 150, false], ['last 3 seasons', r => r[0] > maxDay - 150 - 730, false], ['last 10 from here', null, true]];
       for (let m = 0; m < (1 << PD.length); m++) { const pick = PD.filter((_, i) => m & (1 << i)), base = mine.filter(r => pick.every(x => x[1](r)));
