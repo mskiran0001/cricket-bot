@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.6
+// @version      11.7
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -763,10 +763,10 @@ function crexMatchRows(docs, cps) {
   async function settleClosed() {
     let bets = []; try { bets = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
     let changed = 0;
-    for (const b of bets) if (b.res === 'missed' && /tab closed/.test(b.final || '')) { b.res = null; b.final = null; changed++; }   // earlier versions gave up on these
+    for (const b of bets) if (b.res === 'missed') { b.res = null; b.final = null; changed++; }   // 'missed' = the tab wasn't watching at that over: settle it exactly from CREX ball-by-ball instead
     const todo = bets.filter(b => !b.res && Date.now() - (Date.parse(b.t) || 0) > 20 * 60e3);
     const byKey = {};
-    for (const b of todo) { const url = GM_getValue('crex_' + b.mid); if (!url) continue; const k = url.split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); (byKey[k] = byKey[k] || []).push(b); }
+    for (const b of todo) { const url = b.crex || GM_getValue('crex_' + b.mid); /* the call carries its CREX link, so either device can settle it */ if (!url) continue; const k = url.split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); (byKey[k] = byKey[k] || []).push(b); }
     for (const [k, list] of Object.entries(byKey)) {
       const docs = await matchDocs(k); if (!docs.length) continue;
       const done = docs.some(d => d.type === 'wc');
@@ -805,7 +805,8 @@ function crexMatchRows(docs, cps) {
     if (r.status !== 200) { GM_setValue('sync_err', 'sync server answered ' + r.status); return; }
     let remote = []; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) remote = remote.concat(JSON.parse(m.message).b || []); } catch (e) { } }
     const M = new Map();
-    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; const o = M.get(k); if (!o || (!o.res && b.res)) M.set(k, b); }
+    const real = r => r === 'won' || r === 'lost';
+    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; if (b.res === 'missed') { b.res = null; b.final = null; } const o = M.get(k); if (!o || (!real(o.res) && real(b.res))) M.set(k, b); else if (!o.crex && b.crex) o.crex = b.crex; }
     const merged = [...M.values()].sort((a, b) => (a.t || 0) - (b.t || 0)).slice(-1500);
     if (merged.length !== local.length || merged.filter(b => b.res).length !== local.filter(b => b.res).length) GM_setValue('bets', JSON.stringify(merged));
     // publish when something changed (or every 10 h so the other device always finds the full list)
@@ -1457,10 +1458,10 @@ function crexMatchRows(docs, cps) {
     if (st.second) for (const r of rows) if (r.lvl === 'green') { r.lvl = 'amber'; r.html = r.html.replace(/ALL-IN OK/g, 'GOOD BET (no team data)'); if (r.bet) r.bet.tier = 'good'; }   // A-team: never all-in
     // ---- scoreboard: every ALL-IN OK call is recorded once and settled automatically ----
     for (const r of rows) if (r.bet) { const b = r.bet, k = [MID, b.type, b.label, b.side || '', b.tier || 'all-in'].join('|');  // one call per line per match (the first one)
-      if (!bets.some(x => x.k === k)) { bets.push(Object.assign({ k, mid: MID, t: now, balls: st.balls, runs: st.runs, wkts: st.wkts, res: null }, b)); saveBets(); } }
+      if (!bets.some(x => x.k === k)) { bets.push(Object.assign({ k, mid: MID, crex: store('crex_' + MID) || '', t: now, balls: st.balls, runs: st.runs, wkts: st.wkts, res: null }, b)); saveBets(); } }
     for (const b of bets) { if (b.mid !== MID || b.res) continue;
       if (b.type === 'session' && st.inn === b.inn && st.balls >= b.e) { const h = scoreHist.find(x => x.balls >= b.e && x.balls <= b.e + 1) || (st.balls <= b.e + 1 ? { runs: st.runs } : null);
-        if (h) { b.final = h.runs; b.res = b.side === 'NO' ? (h.runs < b.line ? 'won' : 'lost') : (h.runs >= b.line ? 'won' : 'lost'); } else b.res = 'missed'; }
+        if (h) { b.final = h.runs; b.res = b.side === 'NO' ? (h.runs < b.line ? 'won' : 'lost') : (h.runs >= b.line ? 'won' : 'lost'); } }   // not seen exactly at that over: settled later from CREX
       if (b.type === 'session' && st.inn > b.inn && !b.res) { const h = scoreHist.filter(x => x.balls <= b.e).pop(); if (h) { b.final = h.runs; b.res = b.side === 'NO' ? (h.runs < b.line ? 'won' : 'lost') : (h.runs >= b.line ? 'won' : 'lost'); } }
       if (b.type === 'player') { const live = (st.batters || []).find(x => same(x.name, b.name));
         if (live) { b.cur = live.runs; if (b.side === 'YES' && live.runs >= b.line) { b.res = 'won'; b.final = live.runs; } if (b.side === 'NO' && live.runs >= b.line) { b.res = 'lost'; b.final = live.runs; } }

@@ -697,10 +697,10 @@ function crexMatchRows(docs, cps) {
   async function settleClosed() {
     let bets = []; try { bets = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
     let changed = 0;
-    for (const b of bets) if (b.res === 'missed' && /tab closed/.test(b.final || '')) { b.res = null; b.final = null; changed++; }   // earlier versions gave up on these
+    for (const b of bets) if (b.res === 'missed') { b.res = null; b.final = null; changed++; }   // 'missed' = the tab wasn't watching at that over: settle it exactly from CREX ball-by-ball instead
     const todo = bets.filter(b => !b.res && Date.now() - (Date.parse(b.t) || 0) > 20 * 60e3);
     const byKey = {};
-    for (const b of todo) { const url = GM_getValue('crex_' + b.mid); if (!url) continue; const k = url.split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); (byKey[k] = byKey[k] || []).push(b); }
+    for (const b of todo) { const url = b.crex || GM_getValue('crex_' + b.mid); /* the call carries its CREX link, so either device can settle it */ if (!url) continue; const k = url.split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); (byKey[k] = byKey[k] || []).push(b); }
     for (const [k, list] of Object.entries(byKey)) {
       const docs = await matchDocs(k); if (!docs.length) continue;
       const done = docs.some(d => d.type === 'wc');
@@ -739,7 +739,8 @@ function crexMatchRows(docs, cps) {
     if (r.status !== 200) { GM_setValue('sync_err', 'sync server answered ' + r.status); return; }
     let remote = []; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) remote = remote.concat(JSON.parse(m.message).b || []); } catch (e) { } }
     const M = new Map();
-    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; const o = M.get(k); if (!o || (!o.res && b.res)) M.set(k, b); }
+    const real = r => r === 'won' || r === 'lost';
+    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; if (b.res === 'missed') { b.res = null; b.final = null; } const o = M.get(k); if (!o || (!real(o.res) && real(b.res))) M.set(k, b); else if (!o.crex && b.crex) o.crex = b.crex; }
     const merged = [...M.values()].sort((a, b) => (a.t || 0) - (b.t || 0)).slice(-1500);
     if (merged.length !== local.length || merged.filter(b => b.res).length !== local.filter(b => b.res).length) GM_setValue('bets', JSON.stringify(merged));
     // publish when something changed (or every 10 h so the other device always finds the full list)
