@@ -1,0 +1,644 @@
+// Runs on GitHub every 3 hours: reads CREX for every live/upcoming A / U19 / Lions / domestic match and saves both sides' own history to data/ateam.json
+const fs = require('fs'); const STORE = __dirname + '/../data/ateam_store.json';
+let G = {}; try { G = JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch (e) { }
+global.GM_getValue = k => G[k]; global.GM_setValue = (k, v) => { G[k] = v; };
+let inflight = 0; const q = [];
+global.GM_xmlhttpRequest = o => { const go = async () => { inflight++; try { const r = await fetch(o.url, { method: o.method || 'GET', headers: Object.assign({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124 Safari/537.36' }, o.headers || {}), body: o.data, signal: AbortSignal.timeout(o.timeout || 20000) }); const t = await r.text(); o.onload && o.onload({ status: r.status, responseText: t, responseHeaders: '' }); } catch (e) { (o.onerror || o.ontimeout || (() => { }))(e); } finally { inflight--; const n = q.shift(); n && n(); } }; if (inflight < 8) go(); else q.push(go); };
+global.T = { P: {} };
+// ---- core logic (pure functions; testable in node) ----
+const PCT = T.pct;
+
+function parseVegas(text, title) {
+  const t = text.replace(/\s+/g, ' ');
+  const sessions = [];
+  // the "Ball Running"/"Suspend" overlay can come before the numbers or between the No and Yes prices
+  const reS = /(\d+(?:\.\d)?) Over ([A-Z][A-Z0-9]{1,9}(?: U\d{2}| [AW]| XI| LIONS| Lions)?) (?:Adv )?(?:\(?-?[\d,]+\.\d\d\)? )?(?:Book )?(?:(Suspend|Ball Running) )?(\d+) (\d+) (?:(Suspend|Ball Running) )?(\d+) (\d+)/g;
+  while ((m = reS.exec(t))) sessions.push({ over: parseFloat(m[1]), team: m[2], status: m[3] || m[6] || 'open', no: +m[4], noRate: +m[5], yes: +m[7], yesRate: +m[8] });
+  const players = [];
+  const reP = /([A-Z][A-Za-z'.-]*(?: [A-Z][A-Za-z'.-]*){0,3}) Runs (?:\(?-?[\d,]+\.\d\d\)? )?(?:Book )?(?:(Suspend|Ball Running) )?(\d+) (\d+) (?:(Suspend|Ball Running) )?(\d+) (\d+)/g;  // a line you have a bet on shows your position + Book before the numbers
+  while ((m = reP.exec(t))) {
+    if (/Over Runs|Only/.test(m[1])) continue;
+    const nm = m[1].replace(/^(?:(?:Max|Min|Suspend|Running)\s+)+/, '').trim();
+    players.push({ name: nm, status: m[2] || m[5] || 'open', no: +m[3], noRate: +m[4], yes: +m[6], yesRate: +m[7] });
+  }
+  // other exchange layout: "1st inn 9 over ENG run(IND vs ENG) NO 45 100 YES 47 100" / "1st inn ENG run(...)" = innings total
+  const reX = /(1st|2nd) inn (?:(\d+(?:\.\d)?) over )?([A-Z][A-Z0-9]{1,8}) run\([^)]*\)\s*(?:(Suspend(?:ed)?|Ball Running|SUSPENDED|BALL RUNNING)\s*)?(?:NO\s*)?(\d+)(?![a-z])(?:\s+(\d+)(?![a-z]))?\s*(?:YES\s*)?(\d+)(?![a-z])(?:\s+(\d+)(?![a-z]))?/g;
+  while ((m = reX.exec(t))) sessions.push({ over: m[2] ? parseFloat(m[2]) : 'full', team: m[3], inns: m[1] === '1st' ? 1 : 2, status: m[4] || 'open', no: +m[5], noRate: m[6] ? +m[6] : 100, yes: +m[7], yesRate: m[8] ? +m[8] : 100 });
+  // a batter's line can be on the page with no numbers while Vegas suspends it: keep the batter, mark it suspended (the bot reuses his last line)
+  const reP2 = /([A-Z][A-Za-z'.-]*(?: [A-Z][A-Za-z'.-]*){0,3}) Runs (Suspend(?:ed)?|Ball Running|Closed)(?! \d)/g;
+  while ((m = reP2.exec(t))) { const nm = m[1].replace(/^(?:(?:Max|Min|Suspend|Running|Fancy|Bet|All|Premium|Cricket|Khadda|Lottery|Odd|Even|Ball|By|Session|Over)\s+)+/, '').trim(); if (/Over Runs|Only/.test(nm) || players.some(p => p.name === nm)) continue; players.push({ name: nm, status: m[2], no: null, yes: null }); }
+  // ---- Premium Cricket layout (smaller matches): Over/Under markets with decimal prices ----
+  const prem = [], strip = x => x.replace(/\s+(ODI|T20I?|T10|Women|W)$/i, '').trim();
+  const mw = t.match(/Match Winner ([A-Z][A-Za-z.'& -]+?) (\d+(?:\.\d+)?) ([A-Z][A-Za-z.'& -]+?) (\d+(?:\.\d+)?)(?= |$)/);
+  const premTeams = mw ? [strip(mw[1]), strip(mw[3])] : [];
+  const reO = /(1st|2nd) Innings ([A-Z][A-Za-z.' -]+?) (?:(\d+) Overs? )?(?:Total )?Runs Over\/Under (\d+(?:\.\d+)?) Over (\d+(?:\.\d+)?) Under (\d+(?:\.\d+)?)/g;
+  const rate = { no: d => Math.round(100 / (d - 1)), yes: d => Math.round(100 * (d - 1)) };  // turn decimal prices into Vegas-style rates
+  while ((m = reO.exec(t))) {
+    const nm = strip(m[2]), ln = Math.ceil(+m[4]), ov = +m[5], un = +m[6], isTeam = premTeams.some(x => norm(x) === norm(nm)) || !!m[3];
+    const row = { status: 'open', no: ln, yes: ln, noRate: rate.no(un), yesRate: rate.yes(ov), prem: true };
+    if (isTeam) sessions.push(Object.assign(row, { over: m[3] ? +m[3] : 'full', team: nm.slice(0, 4).toUpperCase(), inns: m[1] === '1st' ? 1 : 2 }));
+    else players.push(Object.assign(row, { name: nm }));
+  }
+  // 9Wickets Premium: "England A Women Team Total Runs Over/Under 269.50 Over 1.8 Under 1.8" = innings total ("Over 36 ... Total Runs" = one over only: skipped)
+  const reO2 = /([A-Z][A-Za-z.' -]+?) (?:(\d+) Overs? )?Team Total Runs Over\/Under (\d+(?:\.\d+)?) Over (\d+(?:\.\d+)?) Under (\d+(?:\.\d+)?)/g;
+  while ((m = reO2.exec(t))) { const nm = strip(m[1].replace(/^.*\b(?:Over|Under|Odd|Even|Winner|Draw)\s+/, '')), ln = Math.ceil(+m[3]);
+    sessions.push({ status: 'open', no: ln, yes: ln, noRate: rate.no(+m[5]), yesRate: rate.yes(+m[4]), prem: true, over: m[2] ? +m[2] : 'full', team: nm.slice(0, 4).toUpperCase(), teamName: nm }); }
+  const odds = [];
+  if (mw) odds.push({ team: premTeams[0], back: +mw[2], lay: +mw[2] }, { team: premTeams[1], back: +mw[4], lay: +mw[4] });
+  let teams = (title || '').split(/\s+v\s+/).map(s => s.trim()).filter(Boolean);
+  if (teams.length < 2) { const hv = t.slice(0, 4000).match(/([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]*){0,3}) vs ([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]*){0,3})(?=,| Women|\s|$)/); if (hv) teams = [hv[1].replace(/^.*\b(?:Series|Trophy|Cup|League|Tour|Championship)\s+/, ''), hv[2]]; }
+  if (!odds.length) for (const tm of teams) {
+    const esc = tm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const r = new RegExp(esc + ' (\\d+(?:\\.\\d+)?) \\S+ (\\d+(?:\\.\\d+)?) \\S+ (\\d+(?:\\.\\d+)?) \\S+ (\\d+(?:\\.\\d+)?)');
+    const mm = t.match(r);
+    if (mm) odds.push({ team: tm, back: +mm[3], lay: +mm[4] });
+  }
+  if (odds.length < 2) { // title didn't name the teams: read the Match Odds block itself
+    odds.length = 0; const mo = t.indexOf('Match Odds'), seg = mo >= 0 ? t.slice(mo, mo + 800) : '';
+    const r2 = /([A-Z][A-Za-z.'&-]*(?: [A-Za-z.'&-]+){0,4}) (\d+(?:\.\d+)?) \S+ (\d+(?:\.\d+)?) \S+ (\d+(?:\.\d+)?) \S+ (\d+(?:\.\d+)?)/g; let q;
+    while ((q = r2.exec(seg)) && odds.length < 2) { const nm = q[1].replace(/^(?:(?:Match Odds|Back|Lay|Min|Max|Suspend|Cash ?Out)\s*)+/i, '').trim(); if (nm && +q[4] > 1) odds.push({ team: nm, back: +q[4], lay: +q[5] }); }
+    if (odds.length < 2) odds.length = 0;
+  }
+  if (odds.length < 2) { // Bookmaker market: "Rajasthan Suspend Andhra 46 47 48 52 53 54" (48 = 1.48), a suspended side is read off the other team's prices
+    const bi = t.search(/Bookmaker/i); let seg = bi >= 0 ? t.slice(bi, bi + 600) : '';
+    const li = seg.search(/\bBack Lay\b/i); if (li >= 0) seg = seg.slice(li + 8);
+    const fi = seg.search(/\b(Fancy|Premium|Session|Toss)\b/); if (fi > 0) seg = seg.slice(0, fi);
+    const bk = []; let name = [], nums = [];
+    const flush = sus => { const nm = name.join(' ').trim(); name = []; if (!nm || /^(Min|Max|Back|Lay|Bookmaker|Zero|Commission)$/i.test(nm)) { nums = []; return; }
+      if (sus) bk.push({ team: nm, sus: true });
+      else if (nums.length >= 2) { const n = nums.length, pick = i => 1 + (+nums[i]) / 100; // Bookmaker prices are always rates per 100 (48 = 1.48, 2.5 = 1.025)
+        bk.push({ team: nm, back: +pick(Math.floor(n / 2) - 1).toFixed(3), lay: +pick(Math.floor(n / 2)).toFixed(3) }); }
+      nums = []; };
+    for (const tok of seg.split(/\s+/)) {
+      if (/^\(?-?\d{1,3}(,\d{3})+(\.\d+)?\)?$/.test(tok) || /^\(-?[\d.,]+\)$/.test(tok) || (/^-?\d+\.\d\d$/.test(tok) && Math.abs(+tok) >= 100)) continue;   // your position / exposure next to the team (38,500.00 or (175,000.00)): not a price
+      if (/^\d+(\.\d+)?$/.test(tok)) { if (name.length) nums.push(tok); }
+      else if (/^(Suspend(ed)?|Running)$/i.test(tok)) { flush(true); }
+      else { if (nums.length) flush(false); if (/^(Min|Max|Back|Lay|Ball)$/i.test(tok)) { name = []; continue; } name.push(tok); }
+    }
+    if (nums.length) flush(false);
+    while (bk.length > 2) bk.shift();
+    if (bk.length === 2) { const live = bk.filter(x => !x.sus);
+      if (live.length === 2) odds.push(...live);
+      else if (live.length === 1) { const a = live[0], o = bk.find(x => x.sus);
+        odds.push(a, { team: o.team, back: +(1 + 1 / (a.lay - 1)).toFixed(3), lay: +(1 + 1 / (a.back - 1)).toFixed(3), via: a.team }); } }
+  }
+  if (premTeams.length && !teams.length) teams.push(...premTeams);
+  return { sessions, players, odds, teams, women: /\bW$/.test(teams[0] || '') || / W v /.test(title || '') || /vs [A-Z][A-Za-z ]+, Women\b/.test(t.slice(0, 4000)) };
+}
+
+function parseCrexTitle(title) {
+  // "BH-W 38-1 (5.5) (Georgia Redmayne 7(6), Grace Harris 19(16)) vs Perth Scorchers Women 161-8 ((20.0)) ..."
+  const m = title.match(/^(.+?) (\d+)-(\d+) \((\d+)\.(\d)\)(?: \((.*?)\))? vs (.+?)(?: (\d+)(?:-(\d+))? \(\((\d+)\.(\d)\)\))? \d*\w*[- ]?(?:Match|T20I?|ODI|T10|Final|Semi[- ]?Final|Qualifier|Eliminator|Unofficial|Warm)/i);
+  if (!m) return null;
+  const balls = (+m[4]) * 6 + (+m[5]);
+  const batters = [];
+  if (m[6]) for (const p of m[6].split(/,\s*/)) { const b = p.match(/^(.+?) (\d+)\((\d+)\)$/); if (b) batters.push({ name: b[1], runs: +b[2], balls: +b[3] }); }
+  const st = { team: m[1], runs: +m[2], wkts: +m[3], balls, batters, opp: m[7] };
+  if (m[8]) { st.inn = 2; st.target = (+m[8]) + 1; } else st.inn = 1;
+  st.women = /Women/.test(title) || /-W\b/.test(m[1]);
+  return st;
+}
+
+function qInterp(q, x) { // P(X >= x) from percentile points q (len PCT)
+  if (x <= q[0]) return 1 - (PCT[0] / 100) * Math.max(0, (x - (q[0] - 10)) / 10);
+  if (x > q[q.length - 1]) return Math.max(0.01, (1 - PCT[PCT.length - 1] / 100) * (1 - (x - q[q.length - 1]) / 15));
+  for (let i = 1; i < q.length; i++) {
+    if (x <= q[i]) {
+      const f = q[i] === q[i - 1] ? 1 : (x - q[i - 1]) / (q[i] - q[i - 1]);
+      return 1 - (PCT[i - 1] + f * (PCT[i] - PCT[i - 1])) / 100;
+    }
+  }
+  return 0.05;
+}
+
+function band(g, o, r) { if (o === 0) return 0; const rr = r / o, lo = g === 'm' ? 7 : 6, hi = g === 'm' ? 8.5 : 7.5; return rr < lo ? 0 : (rr <= hi ? 1 : 2); }
+
+function lookupAdded(g, inn, o, w, bd, c, lg) {
+  if (lg) { const a = T.L[[lg, inn, o, Math.min(w, 6), bd, c].join('|')]; if (a) return a; const b2 = T.L[[lg, inn, o, Math.min(w, 6), c].join('|')]; if (b2) return b2; }
+  const k1 = [g, inn, o, w, bd, c].join('|');
+  if (T.S[k1]) return T.S[k1];
+  const k2 = [g, inn, o, Math.min(w, 6), c].join('|');
+  return T.C[k2] || null;
+}
+
+// distribution (percentile points) of final score at ball e, given state
+function sessionDist(st, e, shiftPerOver) {
+  const g = st.women ? 'w' : 'm', inn = st.inn;
+  const b = st.balls; if (e <= b) return null;
+  const o = Math.floor(b / 6), bd = band(g, o, st.runs);
+  const cands = [o + 1, o + 2, 6, 8, 10, 12, 14, 15, 16, 17, 18, 20].filter(c => c > o && c <= 20);
+  const ec = e / 6;
+  let lo = null, hi = null;
+  for (const c of cands) { if (c <= ec && (lo === null || c > lo)) lo = c; if (c >= ec && (hi === null || c < hi)) hi = c; }
+  let q;
+  const ql = lo !== null ? lookupAdded(g, inn, o, st.wkts, bd, lo, st.lg) : null, qh = hi !== null ? lookupAdded(g, inn, o, st.wkts, bd, hi, st.lg) : null;
+  if (ql && qh && hi !== lo) { const f = (ec - lo) / (hi - lo); q = ql.slice(1).map((v, i) => v + f * (qh[i + 1] - v)); }
+  else if (qh) { const f = (e - 6 * o) / (6 * hi - 6 * o); q = qh.slice(1).map(v => v * f); }
+  else if (ql) q = ql.slice(1);
+  else return null;
+  const n = (qh || ql)[0];
+  const span = e - 6 * o, rem = e - b; // part of the over already bowled
+  const scale = span > 0 ? rem / span : 1;
+  const remOv = (e - b) / 6;
+  q = q.map(v => st.runs + v * scale + (shiftPerOver || 0) * remOv);
+  if (st.inn === 2 && st.target) q = q.map(v => Math.min(v, st.target + 5));
+  return { q, n };
+}
+
+function chaseWin(st) {
+  if (st.inn !== 2 || !st.target) return null;
+  const g = st.women ? 'w' : 'm', o = Math.floor(st.balls / 6), need = st.target - st.runs;
+  if (need <= 0) return { p: 1, n: 0 };
+  for (const d of [0, 1, -1, 2, -2]) { const k = [g, o, st.wkts, Math.min(Math.floor(need / 5) + d, 60)].join('|'); if (T.W[k]) return { p: T.W[k][0], n: T.W[k][1] }; }
+  return null;
+}
+
+function judgeSession(line, dist) {
+  const pYes = qInterp(dist.q, line.yes), pNo = 1 - qInterp(dist.q, line.no);
+  const beNo = line.noRate / (line.noRate + 100), beYes = 100 / (100 + line.yesRate);
+  const eNo = pNo - beNo, eYes = pYes - beYes;
+  const median = dist.q[PCT.indexOf(50)];
+  let call = 'skip', edge = Math.max(eNo, eYes);
+  if (eNo >= eYes && eNo >= 0.07) call = 'NO ' + line.no; else if (eYes > eNo && eYes >= 0.07) call = 'YES ' + line.yes;
+  // alert only when the fair line is 4+ runs away from the Vegas line (spec: session alert trigger = 4+ runs)
+  const gap = call.startsWith('NO') ? line.no - median : call.startsWith('YES') ? median - line.yes : 0;
+  let level = edge >= 0.12 ? 'green' : edge >= 0.07 ? 'amber' : 'none';
+  if (call !== 'skip' && gap < 4) { level = 'none'; call = 'skip (gap ' + (+gap.toFixed(1)) + ')'; }
+  return { pNo, pYes, median, edge, call, level, n: dist.n };
+}
+
+function parseForm(text) { // CREX "Batting Recent Form" text
+  const t = text.replace(/\s+/g, ' ');
+  const s = t.indexOf('Batting Recent Form'); if (s < 0) return [];
+  const seg = t.slice(s, t.indexOf('Bowling Recent Form') > s ? t.indexOf('Bowling Recent Form') : s + 600);
+  // every format CREX lists (T20, T20I, Y. T20, The Hundred, ODI, Y. ODI, One Day, List A, Test...); the caller keeps the ones that match this match
+  const out = []; const re = /vs [^,]+, ([A-Za-z0-9. ]+?) (\d+) \((\d+)\)( \*)?/g; let m;
+  while ((m = re.exec(seg))) out.push({ runs: +m[2], balls: +m[3], hundred: /Hundred/.test(m[1]), fmt: m[1].trim(), notOut: !!m[4] });
+  return out;
+}
+
+function judgePlayer(line, cur, form) {
+  // form: recent completed innings (live one removed); conditional on reaching current score
+  const pool = form.filter(f => f.runs >= cur);
+  if (pool.length < 3) return { call: 'skip', note: `only ${pool.length} past inns >= ${cur}` };
+  const yes = pool.filter(f => f.runs >= line.yes).length;
+  const pYes = yes / pool.length, pNo = 1 - pool.filter(f => f.runs >= line.no).length / pool.length;
+  const beNo = line.noRate / (line.noRate + 100), beYes = 100 / (100 + line.yesRate);
+  const eNo = pNo - beNo, eYes = pYes - beYes; const edge = Math.max(eNo, eYes);
+  let call = 'skip'; if (eNo >= eYes && eNo >= 0.1) call = 'NO ' + line.no; else if (eYes > eNo && eYes >= 0.1) call = 'YES ' + line.yes;
+  return { call, edge, pYes, pNo, note: `${yes}/${pool.length} recent reached ${line.yes} from ${cur}`, level: edge >= 0.15 && pool.length >= 5 ? 'green' : edge >= 0.1 ? 'amber' : 'none' };
+}
+
+
+// ===== League phase tables (all 47 leagues, Cricsheet + CREX): T.P =====
+function detectPhase(text, women) {
+  if (!T.P) return null;
+  const t = ' ' + text.toLowerCase() + ' ';
+  const al = { 'IPL': /indian premier|\bipl\b/, 'BBL': /big bash(?! league.*women)|\bbbl\b/, 'WBBL': /women.?s big bash|\bwbbl\b/, 'BPL': /bangladesh premier|\bbpl\b/, 'CPL': /(?<!women.?s )caribbean premier|\bcpl\b/, 'PSL': /pakistan super|\bpsl\b/, 'LPL': /lanka premier|\blpl\b/, 'ILT20': /international league|ilt20/, 'SA20': /\bsa20\b/, 'Syed Mushtaq Ali Trophy': /mushtaq|\bsmat\b/, 'Major League Cricket': /major league cricket|\bmlc\b/, "Women's Premier League": /women.?s premier league|\bwpl\b/, "Women's CPL": /women.?s caribbean|\bwcpl\b/, 'Nepal Premier League': /nepal premier|\bnpl\b/, 'Tamil Nadu PL': /tamil nadu|\btnpl\b/, 'Maharaja Trophy': /maharaja/, 'UP T20': /uttar pradesh|\bup t20\b/, 'Kerala Cricket League': /kerala cricket/, 'Abu Dhabi T10': /abu dhabi t10/, 'Legends League': /legends league/, 'Shpageeza': /shpageeza/, 'Oman D20': /oman d20|\bd20\b/, 'Global T20 Canada': /global t20/, 'CSA T20 Challenge': /csa t20/, 'Pakistan National T20': /national t20/, 'Champions T20 Cup': /champions t20 cup/, 'Emerging Asia Cup': /emerging asia|rising stars/, "U19 Women's T20 World Cup": /u19 women/, 'Mumbai T20': /(?<!navi )mumbai t20|t20 mumbai/, 'Navi Mumbai PL': /navi mumbai/, 'Saurashtra Pro T20': /saurashtra/, 'Bengal T20': /bengal (pro )?t20/, 'Andhra Premier League': /andhra premier/, 'Uttarakhand Premier League': /uttarakhand/, 'European Cricket League': /european cricket league/, 'National Cricket T10': /national cricket t10/, 'Vincy Premier T10': /vincy/ };
+  for (const [k, re] of Object.entries(al)) if (T.P[k] && T.P[k].w === !!women && re.test(t)) return k;
+  const pairs = [['ODI', /\bodi\b|one[- ]day international/], ['Delhi Premier League', /delhi premier/], ['The Hundred', /hundred/], ['Super Smash', /super smash/], ['T20 Blast', /t20 blast|vitality blast/], ['T20I', /t20i|t20 international|international twenty20|twenty20 international|t20 world cup|tri-series|t20 series|tour of/]];
+  for (const [base, re] of pairs) if (re.test(t)) { const k = base === 'Delhi Premier League' ? (women ? base + ' Women' : base) : base + (women ? ' Women' : ' Men'); if (T.P[k]) return k; }
+  return null;
+}
+// distribution of score at ball e from the league's own checkpoint history (6/10/12/15/20; T10 3/5/6/8/10)
+function phaseDist(st, e, shiftPerOver) {
+  const L = T.P && T.P[st.pk]; if (!L) return null;
+  const unit = L.fmt === 'Hundred' ? 5 : 6, inn = st.inn;
+  const now = st.balls / unit, tgt = e / unit; if (tgt <= now) return null;
+  const cps = L.cps, last = cps[cps.length - 1];
+  const a = [0, ...cps].filter(c => c <= now).pop();
+  const wb = a === 0 ? 0 : (st.wkts <= 1 ? 0 : st.wkts <= 3 ? 1 : 2);
+  const A = (b, k = wb) => L.A[`${inn}|${a}|${k}|${b}`] || L.A[`${inn}|${a}|*|${b}`] || null;
+  // added runs from checkpoint a to point x (interpolated between checkpoints, 0 at a)
+  function addedAt(x) {
+    x = Math.min(x, last);
+    if (x <= a) return null;
+    const hi = cps.find(c => c >= x), lo = [a, ...cps].filter(c => c <= x).pop();
+    const qh = A(hi); if (!qh) return null;
+    const ql = lo === a ? null : A(lo);
+    const f = hi === lo ? 1 : (x - lo) / (hi - lo);
+    return { n: qh[0], q: qh.slice(1).map((v, i) => (ql ? ql[i + 1] : 0) + f * (v - (ql ? ql[i + 1] : 0))) };
+  }
+  const T1 = addedAt(tgt); if (!T1) return null;
+  const done = now > a ? addedAt(now) : null;
+  const doneMed = done ? done.q[PCT.indexOf(50)] : 0;
+  const remOv = (e - st.balls) / 6;
+  let q = T1.q.map(v => st.runs + Math.max(0, v - doneMed) + (shiftPerOver || 0) * remOv);
+  for (let i = 1; i < q.length; i++) q[i] = Math.max(q[i], q[i - 1]);
+  if (st.inn === 2 && st.target) q = q.map(v => Math.min(v, st.target + 5));
+  return { q, n: T1.n, src: 'league' };
+}
+
+
+function detectLeague(text, women) {
+  const map = [[/Syed Mushtaq/i, 'sma_male'], [/International League|ILT20/i, 'ilt_male'], [/Women.?s Big Bash|WBBL/i, 'wbb_female'], [/Big Bash/i, 'bbl_male'],
+    [/Indian Premier|\bIPL\b/i, 'ipl_male'], [/Pakistan Super|\bPSL\b/i, 'psl_male'], [/Bangladesh Premier|\bBPL\b/i, 'bpl_male'], [/Lanka Premier|\bLPL\b/i, 'lpl_male'],
+    [/Caribbean Premier|\bCPL\b/i, 'cpl_male'], [/Super Smash/i, women ? 'ssm_female' : 'ssm_male'], [/Hundred/i, women ? 'hnd_female' : 'hnd_male']];
+  for (const [re, c] of map) if (re.test(text)) return c;
+  if (/T20I|International T20|Tri-Series|T20 Series/i.test(text)) return women ? 't20s_female' : 't20s_male';
+  return null;
+}
+
+
+// ===== 9-angle check for a session line, from every past innings of this league =====
+const norm = x => (x || '').toLowerCase().replace(/women|\(.*?\)|[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+function abbrMatch(ab, name) { // "RAJ" ~ "Rajasthan", "ADS-W" ~ "Adelaide Strikers"
+  const a = ab.toLowerCase().replace(/-w$/, '').replace(/[^a-z]/g, ''), n = norm(name).replace(/ /g, ''); if (!a || !n || n[0] !== a[0]) return 0;
+  let j = 0; for (const ch of n) if (ch === a[j]) j++;
+  return j === a.length ? 1 + (norm(name).split(' ').map(w => w[0]).join('') === a ? 1 : 0) : 0;
+}
+function findTeam(X, ab, full) {
+  let best = -1, bs = 0;
+  X.t.forEach((nm, i) => { if (!nm) return; let sc = 0;
+    if (full) { const A = norm(full), B = norm(nm); sc = A === B ? 3 : (A.includes(B) || B.includes(A)) ? 2 : 0; }
+    else sc = abbrMatch(ab, nm);
+    if (sc > bs) { bs = sc; best = i; } });
+  return best;
+}
+function findVenue(X, pageText) {
+  const t = norm(pageText); let best = -1, bs = 0;
+  const teamWords = new Set(X.t.flatMap(n => norm(n).split(' ')));
+  X.v.forEach((v, i) => { const words = norm(v).split(' ').filter(w => w.length >= 6 && !teamWords.has(w) && !/stadium|cricket|ground|international|association|academy|national|memorial|county/.test(w)); const sc = words.filter(w => t.includes(w)).length; if (sc > bs) { bs = sc; best = i; } });
+  return best;
+}
+function parseToss(pageText) { const m = pageText.replace(/\s+/g, ' ').match(/([A-Za-z .&'-]{2,40}?) (?:won|opt(?:ed)?|elected)[^.]{0,30}?toss[^.]{0,40}?\b(bat|bowl|field)/i) || pageText.match(/toss:?\s*([A-Za-z .&'-]{2,40}?),?\s*(?:chose|elected|opted) to (bat|bowl|field)/i); return m ? { who: m[1].trim(), dec: /bat/i.test(m[2]) ? 'bat' : 'field' } : null; }
+
+function tossFor(st, pageText, teamName) { const tz = parseToss(pageText || ''); if (!tz) return null;
+  // who won the toss: look only at the last words before "won" (page text can run on from the venue name)
+  const w = norm(tz.who).split(' ').slice(-3).join(' '), tw = teamName ? norm(teamName).split(' ')[0] : '', ow = st.opp ? norm(st.opp).split(' ')[0] : '';
+  const mine = ow && w.includes(ow) ? false : tw && w.includes(tw) ? true : abbrMatch(st.team, w.split(' ').pop());
+  return mine ? (tz.dec === 'bat' ? 0 : 1) : 2; }
+const TOSSN = ['toss won-bat', 'toss won-field', 'toss lost'];
+// score & wickets of a past innings (league L) at over x, interpolated between its checkpoints
+function histAtL(L, r, x) {
+  const nc = L.cps.length; let lo = 0, ls = 0, lw = 0;
+  for (let i = 0; i < nc; i++) { const c2 = L.cps[i], sc = r[6 + i], wk = r[6 + nc + i]; if (sc == null) return null;
+    if (c2 >= x) { const f = (x - lo) / (c2 - lo); return { s: ls + f * (sc - ls), w: f < 0.5 ? lw : wk }; }
+    lo = c2; ls = sc; lw = wk == null ? lw : wk; }
+  return null;
+}
+// which position band a past innings falls in: 0 = ±tol & ±1 wkt, 1 = ±1.6 tol & ±1 wkt, 2 = ±2.5 tol & ±2 wkt, -1 = not near
+const BANDS = [[1, 1], [1.6, 1], [2.5, 2]];
+function bandOf(h, st, tol0) { if (!h) return -1; const ds = Math.abs(h.s - st.runs), dw = Math.abs(h.w - st.wkts); for (let b = 0; b < 3; b++) if (ds <= tol0 * BANDS[b][0] && dw <= BANDS[b][1]) return b; return -1; }
+const _allCache = {};
+// session line: every combination of team / opponent / venue / innings / toss, each in every time window, counted from this position
+function angleCheck(st, line, c, pageText) {
+  const L = T.P && T.P[st.pk]; if (!L || !L.X) return null;
+  const X = L.X, j = L.cps.indexOf(c); if (j < 0) return null;
+  const unit = L.fmt === 'Hundred' ? 5 : 6, now = st.balls / unit; if (now >= c) return null;
+  const bat = findTeam(X, st.team), opp = findTeam(X, null, st.opp), ven = findVenue(X, pageText || '');
+  const toss = tossFor(st, pageText, bat >= 0 ? X.t[bat] : '');
+  const tol0 = Math.max(8, 0.07 * st.runs);
+  const lineYes = line.yes != null ? line.yes : line, lineNo = line.no != null ? line.no : line;
+  const mk = (LL, r, jj) => ({ d: r[0], t: r[1], o: r[2], v: r[3], inn: r[4], toss: r[5], b: bandOf(histAtL(LL, r, now), st, tol0), sc: r[6 + jj], tg: r[7 + 2 * LL.cps.length] });
+  const items = X.r.map(r => mk(L, r, j)).filter(i => i.inn === st.inn);  // same innings only: batting 1st and chasing score differently
+  const maxDay = Math.max(...items.map(i => i.d));
+  // all leagues of the same format (men/women kept apart), same checkpoint
+  const ck = [st.pk, st.inn, st.balls, st.runs, st.wkts, c].join('|');
+  if (!_allCache[ck]) { const all = []; for (const k in T.P) { const L2 = T.P[k]; if (!L2.X || L2.fmt !== L.fmt || L2.w !== L.w || (st.second && k !== st.pk)) continue; const j2 = L2.cps.indexOf(c); if (j2 < 0) continue; for (const r of L2.X.r) { const it = mk(L2, r, j2); if (it.b >= 0 && it.inn === st.inn) { it.lg = k; all.push(it); } } } for (const k in _allCache) delete _allCache[k]; _allCache[ck] = all; }
+  const allItems = _allCache[ck], allMax = allItems.reduce((m, i) => i.d > m ? i.d : m, maxDay);
+  const out = [], seen = new Set();
+  const evalRows = (name, rows, last10) => {
+    let pr = [], band;
+    for (band = 0; band < 3; band++) { pr = rows.filter(i => i.b >= 0 && i.b <= band && i.sc != null); if (pr.length >= 5) break; }
+    if (band === 3) band = 2;
+    if (last10) { pr = pr.sort((x, y) => x.d - y.d).slice(-10); }
+    if (!pr.length) { out.push({ name, n: 0, under: null }); return; }
+    const sig = pr.map(i => i.d + ':' + i.sc).sort().join(); if (seen.has(sig)) return; seen.add(sig);  // same innings as another check: don't count twice
+    if (band > 0) name += ` [±${Math.round(tol0 * BANDS[band][0])} runs, ±${BANDS[band][1]} wkt]`;
+    const sc = pr.map(i => i.sc), srt = pr.slice().sort((x, y) => x.d - y.d);
+    out.push({ name, n: pr.length, small: pr.length < 5, under: sc.filter(x => x < lineNo).length / pr.length, over: sc.filter(x => x >= lineYes).length, uN: sc.filter(x => x < lineNo).length, recent: srt.slice(-6).map(i => i.sc) });
+  };
+  // filters known for this match
+  const D = [];
+  if (bat >= 0) D.push(['team', i => i.t === bat]);
+  if (opp >= 0) D.push(['vs ' + X.t[opp], i => i.o === opp]);
+  if (ven >= 0) D.push(['venue', i => i.v === ven]);
+  D.push([st.inn === 2 ? '2nd inns' : '1st inns', i => i.inn === st.inn]);
+  if (toss !== null) D.push([TOSSN[toss], i => i.toss === toss]);
+  // match context: in a chase, past chases of a SIMILAR TARGET (a 195 target means a batting pitch / a team that bats deep: the chase scores differently from a 150 chase)
+  if (st.inn === 2 && st.target) { const tolT = Math.max(12, 0.08 * st.target); D.push(['chasing ' + Math.round(st.target - tolT) + '–' + Math.round(st.target + tolT), i => i.tg != null && Math.abs(i.tg - st.target) <= tolT]); }
+  const W = md => [['', null, false], ['this season', i => i.d > md - 120, false], ['last 3 seasons', i => i.d > md - 120 - 730, false], ['last 10 from here', null, true]];
+  for (let m = 0; m < (1 << D.length); m++) {
+    const pick = D.filter((_, i) => m & (1 << i)), base = items.filter(i => pick.every(p => p[1](i)));
+    for (const [wn, wf, l10] of W(maxDay)) {
+      const nm = [pick.map(p => p[0]).join(' + '), wn].filter(Boolean).join(' · ') || 'league, all';
+      evalRows(nm, wf ? base.filter(wf) : base, l10);
+    }
+  }
+  for (let k = 1; k <= 12; k++) { const lo = maxDay - 120 - 365 * k, hi = maxDay - 120 - 365 * (k - 1); const rs = items.filter(i => i.d > lo && i.d <= hi); if (rs.length) evalRows(`season ${k} back`, rs); }
+  // all leagues: innings and toss combos, every window
+  const DA = [[st.inn === 2 ? '2nd inns' : '1st inns', i => i.inn === st.inn]]; if (toss !== null) DA.push([TOSSN[toss], i => i.toss === toss]);
+  for (let m = 0; m < (1 << DA.length); m++) { const pick = DA.filter((_, i) => m & (1 << i)), base = allItems.filter(i => pick.every(p => p[1](i)));
+    for (const [wn, wf, l10] of W(allMax)) evalRows('all ' + L.fmt + ' leagues' + pick.map(p => ' + ' + p[0]).join('') + (wn ? ' · ' + wn : ''), wf ? base.filter(wf) : base, l10); }
+  const used = out.filter(o => o.under !== null && !o.small), noVotes = used.filter(o => o.under >= 0.65).length, yesVotes = used.filter(o => o.over / o.n >= 0.65).length;
+  // fair line = median finish of past innings from this position (this league; all leagues if too few)
+  const md = Math.max(...items.map(i => i.d));
+  // fair line: tightest position match first; within it, the most recent window that has enough innings
+  const wins = [items.filter(i => i.d > md - 120), items.filter(i => i.d > md - 120 - 730), items, allItems];
+  const finB = (rows, band) => { const pr = rows.filter(i => i.b >= 0 && i.b <= band && i.sc != null); return pr.length >= 15 ? pr.map(i => i.sc).sort((x, y) => x - y) : null; };
+  let fs = null; for (let band = 0; band < 3 && !fs; band++) for (const w of wins) { fs = finB(w, band); if (fs) break; }
+  const fin = rows => { for (let band = 0; band < 3; band++) { const f = finB(rows, band); if (f) return f; } return null; };
+  const fairPos = fs ? fs[Math.floor(fs.length / 2)] : null;
+  const fa = fin(items) || fin(allItems), fairAll = fa ? fa[Math.floor(fa.length / 2)] : null;
+  const pNoPos = fs ? fs.filter(x => x < lineNo).length / fs.length : null, pYesPos = fs ? fs.filter(x => x >= lineYes).length / fs.length : null;
+  return { fairPos, fairAll, pNoPos, pYesPos, fairN: fs ? fs.length : 0, pos: `${st.runs}/${st.wkts} at ${now.toFixed(1)} (±${Math.round(tol0)} runs, ±1 wkt)`, out, used: used.length, noVotes, yesVotes, team: bat >= 0 ? X.t[bat] : '?', opp: opp >= 0 ? X.t[opp] : '?', venue: ven >= 0 ? X.v[ven] : '?', toss };
+}
+
+
+// ===== match winner: from this position (and this target when chasing), how often did the batting team win — every combination =====
+
+// win % of the batting side at a given checkpoint state (score, wickets, target), from that league's past matches — cached
+const _pw = {};
+function pWinAt(LL, lk, inn, ci, sc, wk, tg) {
+  const k = [lk, inn, ci, Math.round(sc / 3), wk, tg ? Math.round(tg / 4) : 0].join('|'); if (k in _pw) return _pw[k];
+  const nc = LL.cps.length, RES = 6 + 2 * nc, TGT = RES + 1, tol = Math.max(8, 0.07 * sc), tolT = Math.max(8, 0.05 * (tg || 0));
+  let p = null;
+  for (const [f, wt] of [[1, 1], [1.8, 1], [2.8, 2]]) {
+    const rs = LL.X.r.filter(r => r[4] === inn && r[RES] != null && r[6 + ci] != null && Math.abs(r[6 + ci] - sc) <= tol * f && Math.abs((r[6 + nc + ci] || 0) - wk) <= wt && (inn === 1 || (r[TGT] && Math.abs(r[TGT] - tg) <= tolT * f)));
+    if (rs.length >= 8) { p = rs.filter(r => r[RES] === 1).length / rs.length; break; }
+  }
+  return (_pw[k] = p);
+}
+function winCheck(st, pageText, opt) {
+  const L = T.P && T.P[st.pk]; if (!L || !L.X) return null;
+  const X = L.X, nc = L.cps.length, RES = 6 + 2 * nc, TGT = RES + 1;
+  const unit = L.fmt === 'Hundred' ? 5 : 6, now = st.balls / unit; if (now >= L.cps[nc - 1]) return null;
+  const bat = findTeam(X, st.team), opp = findTeam(X, null, st.opp), ven = findVenue(X, pageText || '');
+  const toss = tossFor(st, pageText, bat >= 0 ? X.t[bat] : '');
+  const tol0 = Math.max(8, 0.07 * st.runs), tolT = Math.max(8, 0.05 * (st.target || 0));
+  const mk = (LL, r) => { const rs = r[6 + 2 * LL.cps.length]; if (rs == null || r[4] !== st.inn) return null;
+    let b = bandOf(histAtL(LL, r, now), st, tol0);
+    if (b >= 0 && st.inn === 2) { const tg = r[7 + 2 * LL.cps.length]; if (!tg || !st.target) return null; const dt = Math.abs(tg - st.target); const bt = dt <= tolT ? 0 : dt <= tolT * 1.6 ? 1 : dt <= tolT * 2.5 ? 2 : -1; b = bt < 0 ? -1 : Math.max(b, bt); }
+    const it = { d: r[0], t: r[1], o: r[2], v: r[3], toss: r[5], b, sc: rs, r, LL };
+    if (st.inn === 2) it.tg = r[7 + 2 * LL.cps.length];
+    return it; };
+  const items = X.r.map(r => mk(L, r)).filter(Boolean).map(i => (i.lk = st.pk, i)), maxDay = X.r.reduce((m, r) => r[0] > m ? r[0] : m, 0);
+  const ck = 'w|' + [st.pk, st.inn, st.balls, st.runs, st.wkts, st.target].join('|');
+  if (!_allCache[ck]) { const all = []; for (const k in T.P) { const L2 = T.P[k]; if (!L2.X || L2.fmt !== L.fmt || L2.w !== L.w) continue; for (const r of L2.X.r) { if (r.length < 8 + 2 * L2.cps.length) continue; const it = mk(L2, r); if (it && it.b >= 0) { it.lk = k; all.push(it); } } } _allCache[ck] = all; }
+  const allItems = _allCache[ck], allMax = allItems.reduce((m, i) => i.d > m ? i.d : m, maxDay);
+  const out = [], seen = new Set();
+  const evalRows = (name, rows, last10) => {
+    let pr = [], band;
+    for (band = 0; band < 3; band++) { pr = rows.filter(i => i.b >= 0 && i.b <= band); if (pr.length >= 5) break; }
+    if (band === 3) band = 2;
+    if (last10) pr = pr.sort((x, y) => x.d - y.d).slice(-10);
+    if (!pr.length) { out.push({ name, n: 0, p: null }); return; }
+    const sig = pr.map(i => i.d + ':' + i.t).sort().join(); if (seen.has(sig)) return; seen.add(sig);
+    if (band > 0) name += ' [wider match]';
+    const w = pr.filter(i => i.sc === 1).length, srt = pr.slice().sort((x, y) => x.d - y.d);
+    let sw = null, swN = 0;
+    if (opt && opt.odds > 1) { let hit = 0;
+      for (const i of pr) { const cps2 = i.LL.cps, ci = cps2.findIndex(c => c >= now + 2); if (ci < 0) continue; const r = i.r, n2 = cps2.length, sc2 = r[6 + ci], wk2 = r[6 + n2 + ci]; if (sc2 == null) continue;
+        const p2 = pWinAt(i.LL, i.lk, st.inn, ci, sc2, wk2 || 0, i.tg); if (p2 == null) continue; swN++;
+        const pSide = opt.side === 'bat' ? p2 : 1 - p2; if (pSide > 0 && 1 / pSide <= opt.odds / 2) hit++; }
+      if (swN) sw = hit / swN; }
+    out.push({ name, n: pr.length, small: pr.length < 5, w, p: w / pr.length, recent: srt.slice(-8).map(i => i.sc ? 'W' : 'L').join(''), sw, swN });
+  };
+  const D = [];
+  if (bat >= 0) D.push(['team', i => i.t === bat]);
+  if (opp >= 0) D.push(['vs ' + X.t[opp], i => i.o === opp]);
+  if (ven >= 0) D.push(['venue', i => i.v === ven]);
+  if (toss !== null) D.push([TOSSN[toss], i => i.toss === toss]);
+  // pitch: is this a high- or low-scoring match compared with this venue (target vs venue's 1st-innings average; 1st innings: score now vs venue's score at this point)
+  let pitch = null;
+  if (ven >= 0) {
+    const vr = X.r.filter(r => r[3] === ven && r[4] === 1), med = a => { const b = a.filter(x => x != null).sort((x, y) => x - y); return b.length >= 6 ? b[Math.floor(b.length / 2)] : null; };
+    const cls = (v, m, g) => v == null || m == null ? null : v >= m + g ? 1 : v <= m - g ? -1 : 0;
+    if (st.inn === 2) { const vm = med(vr.map(r => r[6 + nc - 1])); const c = cls(st.target - 1, vm, 10); if (c) { pitch = (c > 0 ? 'batting pitch' : 'bowling pitch') + ` (target ${st.target} vs venue avg ${vm})`; D.push([c > 0 ? 'high-scoring match' : 'low-scoring match', i => cls((i.tg || 0) - 1, vm, 10) === c]); } }
+    else if (now >= 3) { const vm = med(vr.map(r => { const h = histAtL(L, r, now); return h && h.s; })); const c = cls(st.runs, vm, Math.max(6, 0.12 * (vm || 0))); if (c) { pitch = (c > 0 ? 'scoring above' : 'scoring below') + ` venue par (${st.runs} vs ${Math.round(vm)} at this point)`; D.push([c > 0 ? 'above venue par' : 'below venue par', i => { if (i.v !== ven) return false; const h = histAtL(L, i.r, now); return h && cls(h.s, vm, Math.max(6, 0.12 * vm)) === c; }]); } }
+  }
+  const W = md => [['', null, false], ['this season', i => i.d > md - 120, false], ['last 3 seasons', i => i.d > md - 120 - 730, false], ['last 10 from here', null, true]];
+  const innN = st.inn === 2 ? 'chasing' : 'batting 1st';
+  for (let m = 0; m < (1 << D.length); m++) { const pick = D.filter((_, i) => m & (1 << i)), base = items.filter(i => pick.every(p => p[1](i)));
+    for (const [wn, wf, l10] of W(maxDay)) evalRows([innN, ...pick.map(p => p[0])].join(' + ') + (wn ? ' · ' + wn : ''), wf ? base.filter(wf) : base, l10); }
+  for (let k = 1; k <= 12; k++) { const lo = maxDay - 120 - 365 * k, hi = maxDay - 120 - 365 * (k - 1); const rs = items.filter(i => i.d > lo && i.d <= hi); if (rs.length) evalRows(`${innN} · season ${k} back`, rs); }
+  const DA = toss !== null ? [[TOSSN[toss], i => i.toss === toss]] : [];
+  for (let m = 0; m < (1 << DA.length); m++) { const pick = DA.filter((_, i) => m & (1 << i)), base = allItems.filter(i => pick.every(p => p[1](i)));
+    for (const [wn, wf, l10] of W(allMax)) evalRows('all ' + L.fmt + ' leagues + ' + innN + pick.map(p => ' + ' + p[0]).join('') + (wn ? ' · ' + wn : ''), wf ? base.filter(wf) : base, l10); }
+  const used = out.filter(o => o.p !== null && !o.small);
+  const ps = used.map(o => o.p).sort((a, b) => a - b), med = ps.length ? Math.min(0.97, Math.max(0.03, ps[Math.floor(ps.length / 2)])) : null;
+  const nextCp = L.cps.find(c => c >= now + 2);
+  return { pitch, nextCp, out, used, med, team: bat >= 0 ? X.t[bat] : st.team, opp: opp >= 0 ? X.t[opp] : st.opp, pos: st.inn === 2 ? `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov chasing ${st.target}` : `${st.runs}/${st.wkts} at ${Math.floor(now)}.${Math.round((now%1)*6)} ov batting 1st` };
+}
+// back now, lock later: lay the same team when its price has come in to the fair price — equal profit either way
+function lockPlan(entry, fair) { if (!(entry > 1 && fair > 1 && fair < entry)) return null; return { at: +fair.toFixed(2), layStake: entry / fair, profit: entry / fair - 1 }; }
+
+// ===== batter run line: from his current score, how often did he go on to the line — every combination =====
+function findPlayer(Bl, name, teamIdx) {
+  const parts = name.trim().split(/\s+/), sur = parts[parts.length - 1].toLowerCase(), ini = parts[0][0].toLowerCase();
+  const cands = Bl.p.map((p, i) => [p, i]).filter(([p]) => p.toLowerCase().split(' ').pop() === sur);
+  if (!cands.length) return -1;
+  const withIni = cands.filter(([p]) => p[0].toLowerCase() === ini);
+  const pool = withIni.length ? withIni : cands;
+  if (pool.length === 1 || teamIdx < 0) return pool[0][1];
+  let best = pool[0][1], bc = -1;
+  for (const [, i] of pool) { const c = Bl.r.filter(r => r[1] === i && r[2] === teamIdx).length; if (c > bc) { bc = c; best = i; } }
+  return best;
+}
+function playerAngles(st, p, cur, form, pageText) {
+  const Bl = T.B && T.B[st.pk];
+  const rows = [];   // [name, innings rows {d, runs}, last10?]
+  let cname = null;
+  if (Bl) {
+    const ti = Bl.t.findIndex(t => abbrMatch(st.team, t)), oi = Bl.t.findIndex(t => norm(t) && (norm(st.opp).includes(norm(t)) || norm(t).includes(norm(st.opp))));
+    const pi = findPlayer(Bl, p.name, ti);
+    if (pi >= 0) {
+      cname = Bl.p[pi];
+      const mine = Bl.r.filter(r => r[1] === pi), maxDay = Bl.r.reduce((m, r) => r[0] > m ? r[0] : m, 0);
+      const vt = norm(pageText || ''); const teamWords = new Set(Bl.t.flatMap(n => norm(n).split(' ')));
+      const venOk = r => norm(Bl.v[r[4]]).split(' ').filter(w => w.length >= 6 && !teamWords.has(w) && !/stadium|cricket|ground|international|association|academy|national|memorial|county/.test(w)).some(w => vt.includes(w));
+      const toss = tossFor(st, pageText, ti >= 0 ? Bl.t[ti] : '');
+      const PD = [[st.inn === 2 ? 'chasing' : 'batting 1st', r => r[5] === st.inn], ['venue', venOk]];
+      if (oi >= 0) PD.push(['vs ' + Bl.t[oi], r => r[3] === oi]);
+      if (toss !== null) PD.push([TOSSN[toss], r => r[8] === toss]);
+      const W = [['', null, false], ['this season', r => r[0] > maxDay - 150, false], ['last 3 seasons', r => r[0] > maxDay - 150 - 730, false], ['last 10 from here', null, true]];
+      for (let m = 0; m < (1 << PD.length); m++) { const pick = PD.filter((_, i) => m & (1 << i)), base = mine.filter(r => pick.every(x => x[1](r)));
+        for (const [wn, wf, l10] of W) rows.push([[pick.map(x => x[0]).join(' + '), wn].filter(Boolean).join(' · ') || 'all, this league', wf ? base.filter(wf) : base, l10]); }
+      for (let k = 1; k <= 12; k++) { const lo = maxDay - 150 - 365 * k, hi = maxDay - 150 - 365 * (k - 1); const rs = mine.filter(r => r[0] > lo && r[0] <= hi); if (rs.length) rows.push([`season ${k} back`, rs, false]); }
+      // the same player in every other league we hold (same Cricsheet name)
+      const other = [];
+      for (const k in T.B) { const B2 = T.B[k]; if (B2 === Bl) continue; const i2 = B2.p.indexOf(cname); if (i2 >= 0) for (const r of B2.r) if (r[1] === i2) other.push(r); }
+      if (other.length) { const allR = mine.concat(other), inn = r => r[5] === st.inn;
+        rows.push(['all leagues', allR, false], ['all leagues + ' + (st.inn === 2 ? 'chasing' : 'batting 1st'), allR.filter(inn), false], ['all leagues · last 10 from here', allR, true], ['all leagues + ' + (st.inn === 2 ? 'chasing' : 'batting 1st') + ' · last 10 from here', allR.filter(inn), true]);
+        if (toss !== null) rows.push(['all leagues + ' + TOSSN[toss], allR.filter(r => r[8] === toss), false], ['all leagues + ' + (st.inn === 2 ? 'chasing' : 'batting 1st') + ' + ' + TOSSN[toss], allR.filter(r => inn(r) && r[8] === toss), false]); }
+      rows.forEach(x => { x[1] = x[1].map(r => ({ d: r[0], runs: r[6] })); });
+    }
+  }
+  const fr = (form || []).map((f, i) => ({ d: -i, runs: f.runs }));
+  rows.push(['CREX last 10 (all T20s)', fr.slice(0, 10), false], ['CREX last 5', fr.slice(0, 5), false], ['CREX last 20', fr.slice(0, 20), false]);
+  const seen = new Set();
+  const out = rows.map(([name, inns, l10]) => {
+    let pool = inns.filter(r => r.runs >= cur).sort((x, y) => x.d - y.d);
+    if (l10) pool = pool.slice(-10);
+    if (!pool.length) return { name, n: 0, pYes: null };
+    const sig = name.startsWith('CREX') ? name : pool.map(r => r.d + ':' + r.runs).join(); if (seen.has(sig)) return null; seen.add(sig);
+    const rr = pool.map(r => r.runs), yes = rr.filter(r => r >= p.yes).length, under = rr.filter(r => r < p.no).length;
+    return { name, n: rr.length, small: rr.length < 4, yes, under, pYes: yes / rr.length, list: rr.slice(-8) };
+  }).filter(Boolean);
+  const used = out.filter(o => o.pYes !== null && !o.small);
+  return { out, used: used.length, yesVotes: used.filter(o => o.pYes >= 0.65).length, noVotes: used.filter(o => o.pYes <= 0.35).length, found: !!Bl, cname };
+}
+
+
+// ===== turn one CREX ball-by-ball match (getBallFeeds docs) into history rows for a league =====
+function crexMatchRows(docs, cps) {
+  const name = {}, inT = {};
+  for (const d of docs) {
+    if (d.type === 'o' && d.team != null) { inT[d.inning] = d.team; if (d.tfkey) name[d.tfkey] = d.team; }
+    if ((d.type === 'tm' || d.type === 'tc' || d.type === 'ic2') && d.tf && d.n) name[d.tf] = d.n;
+    if (d.type === 'ic2' && d.n && inT[d.inning] == null) inT[d.inning] = d.n;
+  }
+  const wc = docs.find(d => d.type === 'wc'); if (!wc || wc.dls) return null;            // only finished, full-length matches
+  const to = docs.find(d => d.type === 'to');
+  const balls = docs.filter(d => d.type === 'b' && typeof d.s === 'string' && /^\d+\/\d+$/.test(d.s) && d.o != null).sort((a, b) => a.id - b.id);
+  if (!balls.length || inT[0] == null || inT[1] == null) return null;
+  const day = Math.floor((Math.min(...balls.map(b => b.id)) + 5.5 * 3600e3) / 864e5) - 10957;   // days since 2000-01-01 (India time)
+  const maxOv = cps[cps.length - 1], out = [], tot = {};
+  for (const inn of [0, 1]) {
+    const bl = balls.filter(b => b.inning === inn).map(b => { const [o, x] = String(b.o).split('.'); const [r, w] = b.s.split('/').map(Number); return { i: (+o) * 6 + (+(x || 0)), r, w }; });
+    if (!bl.length) return null;
+    const last = bl[bl.length - 1]; tot[inn] = last.r;
+    const ended = last.w >= 10 || (inn === 1 && last.r > tot[0]) || last.i >= maxOv * 6;
+    const at = c => { let h = null; for (const b of bl) if (b.i <= c * 6) h = b; if (bl.some(b => b.i >= c * 6)) return h; return ended ? last : null; };
+    const sc = cps.map(c => { const h = at(c); return h ? h.r : null; }), wk = cps.map(c => { const h = at(c); return h ? h.w : null; });
+    const team = inT[inn], opp = inT[1 - inn];
+    let toss = 3; if (to && to.toss_team) { const tn = name[to.toss_team]; const bat = /bat/i.test(to.c || '') ; toss = tn === team ? (bat ? 0 : 1) : tn ? 2 : 3; }
+    const wn = name[wc.winner]; const res = wn ? (wn === team ? 1 : 0) : null;
+    // batters of this innings: everyone dismissed (wicket docs) + the two not out at the end (last over doc)
+    const pl = [], seenP = new Set();
+    for (const d of docs) if (d.type === 'w' && d.inning === inn && d.player) { const k = d.player.toLowerCase(); if (!seenP.has(k)) { seenP.add(k); pl.push({ name: d.player, runs: +d.r || 0, out: 1 }); } }
+    const lo = docs.filter(d => d.type === 'o' && d.inning === inn).sort((a, b) => b.id - a.id)[0];
+    if (lo) for (const [p, s] of [[lo.p1, lo.s1], [lo.p2, lo.s2]]) if (p && !pl.some(x => x.name.split(' ').pop().toLowerCase() === p.split(' ').pop().toLowerCase())) pl.push({ name: p, runs: parseInt(s) || 0, out: 0 });
+    out.push({ day, team, opp, inn: inn + 1, toss, sc, wk, res, tgt: inn === 1 ? tot[0] + 1 : null, pl });
+  }
+  return out;
+}
+
+  const FEED = 'https://content.crickapi.com/commentary/v1/getBallFeeds';
+  const FEED_H = { 'Version': '96.0.0', 'cc': 'IN', 'authorization': 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImV4cGlyZXNJbiI6IjM2NWQifQ.eyJ0aW1lIjoxNjYwMDQ2NjIwMDAwfQ.bTEmMWlR7hLRUHxPPq6-1TP7cuuW7m6sZ9jcdbYzLRA', 'Accept': 'application/json, text/plain, */*', 'Content-Type': 'application/json' };
+  const FILT = { highlights: false, overs: false, wickets: false, sixes: false, fours: false, firstInning: false, secondInning: false, milestones: false, thirdInning: false, fourthInning: false };
+  const gpost = (url, body) => new Promise((res, rej) => GM_xmlhttpRequest({ method: 'POST', url, headers: FEED_H, data: body, timeout: 15000, onload: r => { try { res(r.status === 200 ? JSON.parse(r.responseText) : null); } catch (e) { res(null); } }, onerror: () => res(null), ontimeout: () => res(null) }));
+  const docIds = (o, out = []) => { if (o && typeof o === 'object') for (const k in o) { const v = o[k]; if (typeof v === 'number' && v > 1e12 && v < 3e12) out.push(v); else if (typeof v === 'string' && /^\d{13}$/.test(v)) out.push(+v); else docIds(v, out); } return out; };
+  const bigArray = (o, best = null) => { if (Array.isArray(o)) { if (o.length && typeof o[0] === 'object' && (!best || o.length > best.length)) best = o; o.forEach(x => { best = bigArray(x, best); }); } else if (o && typeof o === 'object') for (const k in o) best = bigArray(o[k], best); return best; };
+  async function matchDocs(key) {
+    const docs = [], seen = new Set(); let last = null;
+    for (let p = 0; p < 80; p++) {
+      const j = await gpost(FEED, JSON.stringify({ matchKey: key, lastDocId: last, filters: last == null ? {} : FILT, lang: 'en' })); if (!j) break;
+      const arr = bigArray(j) || []; const fresh = arr.filter(d => d && d.id && !seen.has(d.id)); if (!fresh.length) break;
+      fresh.forEach(d => { seen.add(d.id); docs.push(d); });
+      const ids = docIds(arr).filter(x => x !== last); if (!ids.length) break; const nx = Math.min(...ids); if (nx === last) break; last = nx;
+    }
+    return docs;
+  }
+  function mergeRows(pk, rows) { const L = T.P[pk]; if (!L || !L.X) return 0; const X = L.X; let n = 0;
+    const have = new Set(X.r.map(r => r[0] + '|' + X.t[r[1]] + '|' + r[4]));
+    const ti = t => { let i = X.t.indexOf(t); if (i < 0) { X.t.push(t); i = X.t.length - 1; } return i; }; const vix = n => { let i = X.v.indexOf(n || ''); if (i < 0) { X.v.push(n || ''); i = X.v.length - 1; } return i; };
+    for (const r of rows) { if (have.has(r.day + '|' + r.team + '|' + r.inn) || have.has((r.day - 1) + '|' + r.team + '|' + r.inn) || have.has((r.day + 1) + '|' + r.team + '|' + r.inn)) continue;
+      X.r.push([r.day, ti(r.team), ti(r.opp), vix(r.venue), r.inn, r.toss].concat(r.sc, r.wk, [r.res, r.tgt])); have.add(r.day + '|' + r.team + '|' + r.inn); n++; }
+    if (n) { for (const k in _allCache) delete _allCache[k]; for (const k in _pw) delete _pw[k]; }
+    return n; }
+  // on start: put everything already fetched back into the history
+  const BUILT_MAX = {}; for (const pk of ['ODI Men', 'ODI Women', 'T20I Men', 'T20I Women']) if (T.P[pk] && T.P[pk].X) { let m = 0; for (const r of T.P[pk].X.r) if (r[0] > m) m = r[0]; BUILT_MAX[pk] = m; }
+  for (const pk in T.P) { try { const c = JSON.parse(GM_getValue('upd_' + pk) || 'null'); if (c && c.rows) { mergeRows(pk, c.rows); mergePlayers(pk, c.rows); } } catch (e) { } }
+  const updRun = {};
+  async function updateLeague(pk, force) {
+    const L = T.P[pk]; if (!L || !L.X || !SERIES[pk] || L.fmt === 'Hundred' || updRun[pk]) return;
+    let c = {}; try { c = JSON.parse(GM_getValue('upd_' + pk) || '{}'); } catch (e) { }
+    if (!force && c.at && Date.now() - c.at < 3 * 3600e3) { upd.txt = c.txt || ''; return; }           // at most every 3 hours per league
+    updRun[pk] = 1; c.done = c.done || {}; c.rows = c.rows || []; let added = 0;
+    try {
+      // newest season: the built-in one, or a newer one CREX lists for the same league
+      let ser = SERIES[pk]; const pre = ser.replace(/-20\d\d.*$/, '');
+      try { const home = await homePage(); for (const l of home.match(/\/series\/[a-z0-9-]+/gi) || []) { const sl = l.slice(8); if (sl.startsWith(pre + '-') && sl.replace(/[^0-9]/g, '').slice(0, 6) > ser.replace(/[^0-9]/g, '').slice(0, 6)) ser = sl; } } catch (e) { }
+      const html = await gxa('https://crex.com/series/' + ser + '/matches');
+      // newest matches first (by match number in the link); stop once we reach matches the built-in history already has
+      const links = [...new Set(html.match(/\/cricket-live-score\/[a-z0-9-]+/gi) || [])];
+      const num = l => +((l.match(/-(\d+)(?:st|nd|rd|th)-/) || [])[1] || 0);
+      const linkOf = {}; links.forEach(l => { linkOf[l.split('-').pop()] = l; });
+      const order = links.map((l, i) => ({ k: l.split('-').pop(), n: num(l), i })).sort((a, b) => (b.n - a.n) || (b.i - a.i));
+      const keys = order.map(x => x.k).filter(k => !c.done[k]);
+      if (!links.length) upd.txt = `couldn't list ${pk} matches on CREX`;
+      const cps = L.cps, maxDay = L.X.r.reduce((m, r) => r[0] > m ? r[0] : m, 0);
+      let fetched = 0;
+      for (let q = 0; q < keys.length && fetched < (force ? 60 : 15); q++) { const k = keys[q];
+        upd.txt = `updating ${pk} history from CREX… (${fetched + 1})`;
+        const first = await gpost(FEED, JSON.stringify({ matchKey: k, lastDocId: null, filters: {}, lang: 'en' })); fetched++;
+        const fa = (first && bigArray(first)) || []; const ids = docIds(fa); if (!ids.length) continue;
+        const d0 = Math.floor((Math.max(...ids) + 5.5 * 3600e3) / 864e5) - 10957;
+        if (fa.some(d => d.type === 'wc') && d0 <= maxDay - 1) { keys.slice(q).forEach(x => { c.done[x] = 1; }); break; }   // already in the built-in history
+        const docs = await matchDocs(k); if (!docs.length) continue;
+        if (!docs.some(d => d.type === 'wc')) continue;                 // not finished yet (or not started): try again next time
+        const rows = crexMatchRows(docs, cps); c.done[k] = 1;
+        if (rows) { const vn = await matchVenue(linkOf[k]); rows.forEach(r => { r.venue = vn; }); c.rows.push(...rows); added += mergeRows(pk, rows) / 2; mergePlayers(pk, rows); }
+      }
+      const last = c.rows.length ? Math.max(...c.rows.map(r => r.day)) : maxDay;
+      c.txt = `history up to ${new Date((last + 10957) * 864e5).toISOString().slice(0, 10)}${c.rows.length ? ' (' + c.rows.length / 2 + ' new matches from CREX)' : ''}`;
+      c.at = Date.now(); GM_setValue('upd_' + pk, JSON.stringify(c)); upd.txt = c.txt + (added ? ` · +${added} today` : '');
+    } catch (e) { upd.txt = (e && e.message) ? 'history update failed: ' + e.message : ''; } finally { delete updRun[pk]; }
+  }
+  const upd = { txt: '' };
+
+  const venueOf = h => ((h || '').match(/"location"\s*:\s*\{[^}]*?"name"\s*:\s*"([^"]+)"/) || [])[1] || '';
+  async function matchVenue(link) { try { return venueOf(await gxa('https://crex.com' + link)); } catch (e) { return ''; } }
+  function gxa(url) { return new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url, onload: r => res(r.responseText), onerror: rej, ontimeout: rej, timeout: 15000 })); }
+  function aSave(rows, done) {   // merge into the shared store (several tabs may read at once)
+    let c = {}; try { c = JSON.parse(GM_getValue('ateam') || '{}'); } catch (e) { } if ((c.rows || []).some(r => !r.mk)) c = {};
+    c.rows = c.rows || []; c.done = c.done || {}; const have = new Set(c.rows.map(r => r.mk + '|' + r.inn));
+    for (const r of rows) if (!have.has(r.mk + '|' + r.inn)) { c.rows.push(r); have.add(r.mk + '|' + r.inn); }
+    Object.assign(c.done, done); GM_setValue('ateam', JSON.stringify(c)); }
+  async function aRead(k0, pageH, status, onAdd, budget) {
+    budget = budget || 150;
+    let c = {}; try { c = JSON.parse(GM_getValue('ateam') || '{}'); } catch (e) { } const done = Object.assign({}, c.done || {});
+    const slug = (k0.match(/cricket-live-score\/(.+)$/) || [])[1] || '';
+    const tour = ((slug.match(/-(?:\d+(?:st|nd|rd|th)|only)-(?:unofficial-)?(?:youth-)?(?:womens-)?(?:one-day|odi|t20i?|t20|test|match|four-day|list-a)-(.+)-[a-z0-9]+$/i) || [])[1] || '').replace(/-match-updates$/, '');
+    const codes = (slug.match(/^(.+?)-vs-(.+?)-\d+(?:st|nd|rd|th)-/) || []).slice(1);
+    if (!pageH) { try { pageH = await gxa(k0); } catch (e) { pageH = ''; } }
+    const series = new Set(); if (tour) series.add(tour);
+    const tls = [...new Set(pageH.match(/\/team\/[a-z0-9-]+/gi) || [])], tsel = tls.filter(x => /women|-a-|-a$|u-?19|lions|emerging|xi/i.test(x));
+    await Promise.all((tsel.length ? tsel : tls).slice(0, tsel.length ? 4 : 8).map(async tl => { try { const th = await gxa('https://crex.com' + tl + '/matches'); for (const l of th.match(/\/series\/[a-z0-9-]+/gi) || []) series.add(l.slice(8)); } catch (e) { } }));
+    // every match of these two sides in those series
+    const todo = []; const seen = new Set();
+    await Promise.all([...series].map(async ser => { let html = ''; try { html = await gxa('https://crex.com/series/' + ser + '/matches'); } catch (e) { return; }
+      for (const l of new Set(html.match(/\/cricket-live-score\/[a-z0-9-]+/gi) || [])) { const key = l.split('-').pop(); if (done[key] || seen.has(key)) continue; seen.add(key);
+        const ms = l.slice(20); if (codes.length && !codes.some(cd => ms.startsWith(cd + '-vs-') || ms.includes('-vs-' + cd + '-'))) { done[key] = 1; continue; }
+        const fmt = /one-day|odi|list-a/i.test(l) ? 'one-day' : /t20/i.test(l) ? 'T20' : null; if (!fmt) { done[key] = 1; continue; }
+        todo.push({ l, key, ms, fmt }); } }));
+    let added = 0, n = 0; const batch = [];
+    const work = async () => { while (todo.length && n < budget) { const m = todo.shift(); n++; status && status(`reading ${n}/${n + todo.length} matches of these sides on CREX…`);
+      try { const docs = await matchDocs(m.key); if (!docs.length || !docs.some(d => d.type === 'wc')) continue;   // not finished
+        const rows = crexMatchRows(docs, m.fmt === 'one-day' ? [5, 10, 15, 20, 25, 30, 35, 40, 45, 50] : [6, 10, 12, 15, 20]); done[m.key] = 1;
+        if (rows) { const vn = await matchVenue(m.l); rows.forEach(r => { r.fmt = m.fmt; r.venue = vn; r.mk = m.ms; }); aSave(rows, { [m.key]: 1 }); added++; if (added % 3 === 0 && onAdd) onAdd(); } } catch (e) { } } };
+    await Promise.all([work(), work(), work(), work(), work(), work()]);
+    aSave([], done); if (onAdd && added) onAdd();
+    return { added, more: todo.length > 0 };
+  }
+  // ===== background preload: every 30 min, read the history of every A / U19 / Lions / women-A side that is live or coming up on CREX, before you open the match =====
+  async function aPreload() {
+    if (Date.now() - (+GM_getValue('apre_lock') || 0) < 8 * 60e3) return; GM_setValue('apre_lock', String(Date.now()));
+    let pre = {}; try { pre = JSON.parse(GM_getValue('apre_done') || '{}'); } catch (e) { }
+    const links = new Set();
+    await Promise.all(['https://crex.com/', 'https://crex.com/cricket-live-score', 'https://crex.com/fixtures/match-list', 'https://crex.com/cricket-schedule'].map(async p => { try { for (const l of (await gxa(p)).match(/\/cricket-live-score\/[a-z0-9-]+/gi) || []) links.add(l); } catch (e) { } }));
+    const todo = [];
+    for (const l of links) { const m = l.match(/cricket-live-score\/(.+?)-vs-(.+?)-\d+(?:st|nd|rd|th|only)-/); if (!m) continue;
+      const pair = m[1] + '|' + m[2], words = l.replace(/[-/]/g, ' '), second = [m[1], m[2]].some(x => /(^|-)(a|l|lions)$|u-?19$/.test(x)) || /youth|u-?19|-a-tour|emerging/.test(l) || (!detectPhase(words, /women|wmn/.test(l)) && !/-(?:odi|t20i)-/.test(l));
+      if (second && !(pre[pair] && Date.now() - pre[pair] < 12 * 3600e3)) todo.push([pair, l]); }
+    GM_setValue('apre_txt', todo.length ? `preloading ${todo.length} upcoming/live matches' team history…` : '');
+    // 3 matches at a time (each reads 6 of its matches at a time)
+    const run = async () => { while (todo.length) { const [pair, l] = todo.shift(); try { await aRead('https://crex.com' + l, '', null, null, 300); pre[pair] = Date.now(); GM_setValue('apre_done', JSON.stringify(pre)); } catch (e) { } GM_setValue('apre_lock', String(Date.now())); } };
+    await Promise.all([run(), run(), run()]); GM_setValue('apre_txt', '');
+  }
+  // ready-made own-team history, read on GitHub every 3 hours for every live/upcoming match (nothing to wait for when you open a match)
+  const REPO_RAW = 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/';
+  async function pullATeam() { if (Date.now() - (+GM_getValue('ateam_pull') || 0) < 20 * 60e3) return; GM_setValue('ateam_pull', String(Date.now()));
+    try { const j = JSON.parse(await gxa(REPO_RAW + 'data/ateam.json?t=' + Date.now())); if (j && j.rows && j.at > (+GM_getValue('ateam_at') || 0)) { aSave(j.rows, j.done || {}); GM_setValue('ateam_at', String(j.at)); } } catch (e) { } }
+  setTimeout(() => { pullATeam(); }, 1500); setInterval(() => { pullATeam(); }, 20 * 60e3);
+
+(async () => {
+  GM_setValue('apre_lock', '0'); const t0 = Date.now();
+  await Promise.race([aPreload(), new Promise(r => setTimeout(r, 40 * 60e3))]);   // at most 40 minutes per run
+  let c = {}; try { c = JSON.parse(G.ateam || '{}'); } catch (e) { }
+  fs.writeFileSync(STORE, JSON.stringify({ ateam: G.ateam, apre_done: G.apre_done }));
+  fs.writeFileSync(__dirname + '/../data/ateam.json', JSON.stringify({ at: Date.now(), rows: c.rows || [], done: c.done || {} }));
+  console.log('rows', (c.rows || []).length, 'minutes', ((Date.now() - t0) / 60e3).toFixed(1)); process.exit(0);
+})();

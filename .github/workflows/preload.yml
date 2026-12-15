@@ -1,0 +1,23 @@
+name: preload team history
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  preload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node scripts/preload.js
+      - run: |
+          git config user.name "cricket-bot"
+          git config user.email "cricket-bot@users.noreply.github.com"
+          git add data/ateam.json data/ateam_store.json
+          git commit -m "preload $(date -u +%F_%H%M)" || echo "nothing new"
+          git push
