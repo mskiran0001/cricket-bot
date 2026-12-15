@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.2
+// @version      11.3
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1417,6 +1417,11 @@ function crexMatchRows(docs, cps) {
         const crease = (st.batters || []).map(b => `${b.name} ${b.runs}(${b.balls})${b.runs >= 25 || b.balls >= 18 ? ' set' : ''}${batterRole(st, b.name) === 'tail' ? ' tail' : ''}`).join(', ');
         html += `<div style="color:#ccc;font-size:11px;margin:2px 0 0 8px">at crease: ${crease || '?'}<br>` + (BL.ok ? `yet to bat (${BL.src}): ${BL.info.map(x => x.name + (x.role === 'tail' ? ' (bowler)' : x.role ? ' (bat)' : ' (?)')).join(', ')} → <b>${BL.real} real batter${BL.real === 1 ? '' : 's'} left</b>${BL.real <= 1 && st.wkts >= 4 ? ' · if a set batter goes, expect a BIG odds move' : ''}` : 'yet to bat: not found on CREX (scorecard or playing XI)') +
           (sc.bowl && sc.bowl.length ? `<br>bowlers' overs left: ${sc.bowl.filter(b => b.left > 0).sort((a, b) => b.wkts - a.wkts || a.runs / Math.max(a.overs, 1) - b.runs / Math.max(b.overs, 1)).map(b => `${b.name} ${b.leftTxt} (${b.wkts}-${b.runs})`).join(', ') || 'none'}` : '') + '</div>'; }
+      // never back the much weaker side: if team strength (recent results + head-to-head) gives it under 25%, a good position is not enough — the market is pricing the gap
+      { const bm = html.match(/BACK ([^@<]+?) @ ([\d.]+)/);
+        if (bm && WC && WC.strength) { const nb = norm(bm[1]).replace(/ (w|women)$/, ''), nt = norm(WC.team); const backBat = nb.includes(nt) || nt.includes(nb.split(' ')[0]);
+          const pr = backBat ? WC.strength.prior : 1 - WC.strength.prior;
+          if (pr < 0.25) { call = 'skip'; lvl = 'none'; html = html.replace(/<b>swing<\/b>/gi, 'swing').replace(/<b>[^<]*BACK [^<]*<\/b>/g, `<b>skip (${bm[1].trim()} is the much weaker side: ${Math.round(pr * 100)}% on team strength — no back bet)</b>`); } } }
       const mt = call.match(/ALL-IN OK (?:SWING |BACK )?(?:BACK )?(.+?)(?: @|$)/), mOdds = (call.match(/@ ([\d.]+)/) || [])[1];
       const mt2 = !mt ? call.match(/GOOD BET BACK (.+?) @/) : null;
       const mb = (call.startsWith('ALL-IN OK') || call.startsWith('GOOD BET')) && !/LAY/.test(call) ? { tier: call.startsWith('GOOD') ? 'good' : 'all-in', pk: st.pk, type: 'match', label: 'match: back ' + (longO && /SWING/.test(call) ? longO.team : (mt && mt[1]) || (mt2 && mt2[1])), team: longO && /SWING/.test(call) ? longO.team : (mt && mt[1]) || (mt2 && mt2[1]), odds: +(mOdds || (longO && longO.back) || 0), lockAt: longO && /SWING/.test(call) ? longO.back / 2 : null } : null;
