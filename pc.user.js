@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.9
+// @version      11.10
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -284,6 +284,20 @@ function findTeam(X, ab, full) {
     else sc = abbrMatch(ab, nm);
     if (sc > bs) { bs = sc; best = i; } });
   return best;
+}
+// is this ground a batting or bowling ground? its 1st-innings totals (all grounds in the same city, last 4 years) vs the whole competition
+const _vp = {};
+function venuePar(pk, pageText) {
+  const L = T.P && T.P[pk]; if (!L || !L.X) return null; const X = L.X, nc = L.cps.length, ven = findVenue(X, pageText || ''); if (ven < 0) return null;
+  const key = pk + '|' + ven; if (_vp[key]) return _vp[key];
+  const cityOf = v => { v = String(v || ''); return norm(v.includes(',') ? v.split(',').pop() : /[–-]/.test(v) ? v.split(/\s[–-]\s/)[0] : v); }, city = cityOf(X.v[ven]);   // "..., Visakhapatnam" / "Bengaluru – M Chinnaswamy Stadium"
+  const same = new Set(X.v.map((v, i) => [v, i]).filter(([v]) => cityOf(v) === city).map(([, i]) => i));
+  const mx = X.r.reduce((m, r) => r[0] > m ? r[0] : m, 0), fin = r => { let s = null; for (let i = 0; i < nc; i++) if (r[6 + i] != null) s = r[6 + i]; return s; };
+  const med = a => { const b = a.filter(x => x != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
+  const rec = X.r.filter(r => r[4] === 1 && r[0] > mx - 1460), all = rec.map(fin); let vs = rec.filter(r => same.has(r[3])).map(fin);
+  if (vs.length < 4) vs = X.r.filter(r => r[4] === 1 && same.has(r[3]) && r[0] > mx - 3650).map(fin);   // few recent games there: last 10 years
+  const m = med(vs), lg = med(all);
+  return (_vp[key] = { venue: X.v[ven], n: vs.filter(x => x != null).length, med: m, lg, list: vs.slice(-8), batting: m != null && vs.length >= 2 && m >= lg * 1.03, bowling: m != null && vs.length >= 2 && m <= lg * 0.97 });
 }
 function findVenue(X, pageText) {
   // the CREX venue name comes first in pageText ("The Gabba, Brisbane"); city words count too (Brisbane), nicknames are mapped (Gabba = Brisbane Cricket Ground)
@@ -1241,6 +1255,11 @@ function crexMatchRows(docs, cps) {
             if (j.level === 'green' && !(pS >= 0.9)) { if (pS >= 0.85) { j.call = 'GOOD BET ' + j.call.replace(/^ALL-IN OK /, '') + ' (chance ' + pc + ': all-in needs 90%)'; j.level = 'amber'; } else { j.call = 'skip (chance ' + pc + ' from this position: under 85%)'; j.level = 'none'; } }
             else if (j.level === 'amber' && !(pS >= 0.85)) { j.call = 'skip (chance ' + pc + ' from this position: under 85%)'; j.level = 'none'; }
             else if (j.level === 'green' || j.level === 'amber') j.call += ' · chance ' + pc; }
+          // YOUR RULE (Visakhapatnam lesson): on a batting ground / batting pitch, a session NO is only taken right after 2–3 boundaries in a row, when the line has jumped
+          if ((j.level === 'green' || j.level === 'amber') && side === 'NO') { const VP = venuePar(st.pk, pageTxt); const batGround = (VP && VP.batting) || /batting|scoring above/i.test(PIT || '');
+            if (batGround) { const h12 = scoreHist.filter(x => x.balls <= st.balls - 12 && x.balls >= st.balls - 18).pop(), r12 = h12 ? st.runs - h12.runs : 0, burst = r12 >= (isOD ? 14 : 20);
+              if (!burst) { j.call = `WAIT: ${VP && VP.batting ? 'batting ground (' + VP.venue.split(',')[0] + ' 1st-inns median ' + VP.med + ' vs ' + VP.lg + ')' : 'batting pitch'} — take NO only after 2–3 boundaries in a row, when the line jumps (now ${s.no})`; j.level = 'none'; }
+              else j.call += ' · after a boundary burst (' + r12 + ' in 2 overs)'; } }
           angTxt = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${A.team} vs ${A.opp} · ${A.venue === '?' ? 'venue ?' : A.venue}${A.toss === null ? '' : ' · toss ' + ['won, bat', 'won, field', 'lost'][A.toss]}<br>past innings from ${A.pos} · ${A.out.length} combinations checked, ${A.out.filter(o => o.under === null).length} never happened from here:<br>` +
             A.out.filter(o => o.under !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => o.under === null ? `${o.name}: never at this position` : (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${s.yes} ${o.over}/${o.n} · under ${s.no} ${o.uN}/${o.n} · last: ${o.recent.join(', ')}`).join('<br>') + '</div>';
         }

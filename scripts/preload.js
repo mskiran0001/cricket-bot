@@ -257,6 +257,20 @@ function findTeam(X, ab, full) {
     if (sc > bs) { bs = sc; best = i; } });
   return best;
 }
+// is this ground a batting or bowling ground? its 1st-innings totals (all grounds in the same city, last 4 years) vs the whole competition
+const _vp = {};
+function venuePar(pk, pageText) {
+  const L = T.P && T.P[pk]; if (!L || !L.X) return null; const X = L.X, nc = L.cps.length, ven = findVenue(X, pageText || ''); if (ven < 0) return null;
+  const key = pk + '|' + ven; if (_vp[key]) return _vp[key];
+  const cityOf = v => { v = String(v || ''); return norm(v.includes(',') ? v.split(',').pop() : /[–-]/.test(v) ? v.split(/\s[–-]\s/)[0] : v); }, city = cityOf(X.v[ven]);   // "..., Visakhapatnam" / "Bengaluru – M Chinnaswamy Stadium"
+  const same = new Set(X.v.map((v, i) => [v, i]).filter(([v]) => cityOf(v) === city).map(([, i]) => i));
+  const mx = X.r.reduce((m, r) => r[0] > m ? r[0] : m, 0), fin = r => { let s = null; for (let i = 0; i < nc; i++) if (r[6 + i] != null) s = r[6 + i]; return s; };
+  const med = a => { const b = a.filter(x => x != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
+  const rec = X.r.filter(r => r[4] === 1 && r[0] > mx - 1460), all = rec.map(fin); let vs = rec.filter(r => same.has(r[3])).map(fin);
+  if (vs.length < 4) vs = X.r.filter(r => r[4] === 1 && same.has(r[3]) && r[0] > mx - 3650).map(fin);   // few recent games there: last 10 years
+  const m = med(vs), lg = med(all);
+  return (_vp[key] = { venue: X.v[ven], n: vs.filter(x => x != null).length, med: m, lg, list: vs.slice(-8), batting: m != null && vs.length >= 2 && m >= lg * 1.03, bowling: m != null && vs.length >= 2 && m <= lg * 0.97 });
+}
 function findVenue(X, pageText) {
   // the CREX venue name comes first in pageText ("The Gabba, Brisbane"); city words count too (Brisbane), nicknames are mapped (Gabba = Brisbane Cricket Ground)
   const AL = [[/gabba|woolloongabba/, 'brisbane cricket ground'], [/\bmcg\b/, 'melbourne cricket ground'], [/\bscg\b/, 'sydney cricket ground'], [/\bwaca\b/, 'w a c a ground'], [/optus|perth stadium/, 'perth stadium'],
