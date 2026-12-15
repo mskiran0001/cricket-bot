@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.5
+// @version      11.6
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1167,6 +1167,15 @@ function crexMatchRows(docs, cps) {
     lastSS = { inn: st.inn, runs: st.runs, wkts: st.wkts, balls: st.balls };
     if (sessEv && (st.inn !== sessEv.inn || st.balls - sessEv.balls > 12)) sessEv = null;
     const isOD = (st.pk && T.P[st.pk] && T.P[st.pk].fmt === 'ODI') || /one-day/.test(st.aKey || '') || st.balls > 120 || v0over20();
+    // whose line is it? Lines name the team (6 Over THAWU19). At the innings break the lines are for the CHASING side: analyse them from 0/0 with the target
+    const cd = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/W/g, ''), same = (x, t) => { if (!t) return false; if (cd(x) === cd(t) || cd(t).startsWith(cd(x)) || cd(x).startsWith(cd(t)) || abbrMatch(x, t)) return true;
+      const b0 = cd(x).replace(/U\d\d$/, ''), ws = String(t).split(/\s+/).filter(w => !/^(women|w|u\d\d|a|xi)$/i.test(w));   // THAWU19 ~ Thailand U19 Women, SLW ~ Sri Lanka Women, INDA ~ India A
+      return ws.length > 0 && [b0, b0.replace(/A$/, '')].some(base => base.length >= 2 && (base === ws.map(w => w[0]).join('').toUpperCase() || (base.length >= 3 && ws[0].toUpperCase().startsWith(base.slice(0, 3))))); };
+    const isBat = x => !x || same(x, st.team) || !same(x, st.opp);   // only a line that clearly names the other side counts as theirs
+    const otherLines = v.sessions.filter(s => s.team && !isBat(s.team));
+    if (st.inn === 1 && otherLines.length && (st.wkts >= 10 || st.balls >= (isOD ? 300 : 120))) {   // innings break
+      const first = st.team; Object.assign(st, { inn: 2, target: st.runs + 1, team: st.opp, opp: first, runs: 0, wkts: 0, balls: 0, batters: [] });
+    }
     for (const s of v.sessions) if (s.over === 'full') s.over = isOD ? 50 : 20;  // innings-total line = 20 / 50 overs
     // session bets only: T20 6/10/15/20, one-day 10/15/.../50 — over-by-over and odd lines are ignored
     const SESS = isOD ? [5, 10, 15, 20, 25, 30, 35, 40, 45, 50] : [6, 10, 15, 20];
@@ -1174,6 +1183,7 @@ function crexMatchRows(docs, cps) {
     v.sessions = v.sessions.filter(s => SESS.includes(+s.over) && !((s.inns || st.inn) === st.inn && Math.max(s.no, s.yes) < st.runs) && Math.max(s.no, s.yes) >= Math.max(20, s.over * 2.5));   // e.g. '36 over ENG run 6/6' = runs in that one over  // Premium 'innings total' = last checkpoint (20 / 50 overs)
     for (const s of v.sessions) {
       if (s.inns && s.inns !== st.inn) continue;  // Premium line for the other innings
+      if (s.team && !isBat(s.team)) { rows.push({ lvl: 'none', html: `<b>${s.over} ov ${s.team}</b> ${s.no}/${s.yes} → checked when ${s.team}'s innings starts`, key: 's' + s.over + s.team }); continue; }
       const e = Math.floor(s.over) * 6 + Math.round((s.over % 1) * 10);
       const useLeague = st.pk && T.P[st.pk] && (!st.lg || T.P[st.pk].fmt !== 'T20');
       if (st.second) { const Lp = st.pk && T.P[st.pk], A = Lp && Lp.cps.includes(s.over) ? angleCheck(st, { no: s.no, yes: s.yes }, s.over, pageTxt) : null;
