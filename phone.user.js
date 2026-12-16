@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.16
+// @version      11.17
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -984,6 +984,16 @@ function crexMatchRows(docs, cps) {
   const catOf = (s, code) => { if (code) { const t = s.toLowerCase().split('-'); return t.some(x => /u-?19$/.test(x)) ? 'u19' : t.some(x => x === 'l' || x === 'lions') ? 'lions' : t.some(x => x === 'a') ? 'a' : 'senior'; }
     s = ' ' + s.toLowerCase() + ' '; return /u-? ?19|under ?19/.test(s) ? 'u19' : / lions /.test(s) ? 'lions' : / a /.test(s) ? 'a' : 'senior'; };
   const okC = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && (abbrMatch(y, n) || norm(n).replace(/ /g, '').startsWith(y.toLowerCase())));
+  // past chases of a similar target: score at checkpoint c (or the final score if the chase ended earlier). This league first; too few → every league of the same format
+  function chaseList(pk, c, target) {
+    const one = (L, name) => { if (!L || !L.X || !L.cps.includes(c)) return []; const n = L.cps.length, i = L.cps.indexOf(c), out = [];
+      for (const r of L.X.r) { if (r[4] !== 2) continue; const tg = r[7 + 2 * n]; if (!(tg >= target - 15 && tg <= target + 15)) continue;
+        let v = r[6 + i]; if (v == null) { for (let k = i - 1; k >= 0; k--) if (r[6 + k] != null) { v = r[6 + k]; break; } } if (v != null) out.push([r[0], v]); }
+      return out; };
+    const L0 = T.P[pk]; if (!L0) return null; let rows = one(L0), src = pk;
+    if (rows.length < 12) { for (const k of Object.keys(T.P)) if (k !== pk && T.P[k].fmt === L0.fmt && /women/i.test(k) === /women/i.test(pk)) rows = rows.concat(one(T.P[k]).map(x => [x[0] - 1e5 * (k === pk ? 0 : 1), x[1]])); src = rows.length ? pk + ' + other leagues' : pk; }
+    rows.sort((a, b) => b[0] - a[0]); return { list: rows.map(x => x[1]), src };
+  }
   async function autoCrex() {
     const v = parseVegas(bodyText(), document.title); const names = v.odds.map(o => o.team).concat(v.teams || []).filter(Boolean);
     { const cur = store('crex_' + MID), m = cur && cur.match(/cricket-live-score\/([a-z0-9-]+?)-vs-([a-z0-9-]+)/i);   // a saved link from a different match (same page address reused): drop it
@@ -1286,10 +1296,20 @@ function crexMatchRows(docs, cps) {
             if (j.level === 'green' && !(pS >= 0.9)) { if (pS >= 0.85) { j.call = 'GOOD BET ' + j.call.replace(/^ALL-IN OK /, '') + ' (chance ' + pc + ': all-in needs 90%)'; j.level = 'amber'; } else { j.call = 'skip (chance ' + pc + ' from this position: under 85%)'; j.level = 'none'; } }
             else if (j.level === 'amber' && !(pS >= 0.85)) { j.call = 'skip (chance ' + pc + ' from this position: under 85%)'; j.level = 'none'; }
             else if (j.level === 'green' || j.level === 'amber') j.call += ' · chance ' + pc; }
+          // CHASE RULE: in a chase the target decides how teams bat. The line must also hold in past chases of a similar target (±15), or it is no call.
+          // (GG chasing 221 in the ILT20 Qualifier: 20 ov 192 looked NO 95% from all innings, but ILT20 chases of 206–236 made 210, 171, 188, 194, 191, 74, 163, 206, 108, 155 — 192+ in 3 of 10)
+          if (side && st.inn === 2 && st.target) { const CH = chaseList(st.pk, cA, st.target);
+            if (CH && CH.list.length >= 6) { const pC = side === 'NO' ? CH.list.filter(x => x < s.no).length / CH.list.length : CH.list.filter(x => x > s.yes).length / CH.list.length, pcC = Math.round(pC * 100) + '%';
+              const txtC = `chases of ${st.target - 15}–${st.target + 15} (${CH.src}): ${CH.list.slice(0, 12).join(', ')} → ${side} ${pcC}`;
+              if (j.level === 'green' && pC < 0.9) { j.level = pC >= 0.85 ? 'amber' : 'none'; j.call = (pC >= 0.85 ? 'GOOD BET ' + j.call.replace(/^ALL-IN OK /, '') : 'skip') + ' (' + txtC + ')'; }
+              else if (j.level === 'amber' && pC < 0.85) { j.level = 'none'; j.call = 'skip (' + txtC + ')'; }
+              else if (j.level === 'none' && /^WAIT/.test(j.call) === false && pC < 0.85) j.call = j.call.replace(/^skip \(/, 'skip (' + txtC + ' · ');
+              else j.call += ' · ' + txtC;
+              j.chaseTxt = txtC; } }
           // YOUR RULE (Visakhapatnam lesson): on a batting ground / batting pitch, a session NO is only taken right after 2–3 boundaries in a row, when the line has jumped
           if ((j.level === 'green' || j.level === 'amber') && side === 'NO') { const VP = venuePar(st.pk, pageTxt); const batGround = (VP && VP.batting) || /batting|scoring above/i.test(PIT || '');
             if (batGround) { const h12 = scoreHist.filter(x => x.balls <= st.balls - 12 && x.balls >= st.balls - 18).pop(), r12 = h12 ? st.runs - h12.runs : 0, burst = r12 >= (isOD ? 14 : 20);
-              if (!burst) { j.call = `WAIT: ${VP && VP.batting ? 'batting ground (' + VP.txt + ')' : 'batting pitch'} — take NO only after 2–3 boundaries in a row, when the line jumps (now ${s.no})`; j.level = 'none'; }
+              if (!burst) { j.call = `WAIT: ${VP && VP.batting ? 'batting ground (' + VP.txt + ')' : 'batting pitch'} — take NO only after 2–3 boundaries in a row, when the line jumps (now ${s.no})` + (j.chaseTxt ? ' · ' + j.chaseTxt : ''); j.level = 'none'; }
               else j.call += ' · after a boundary burst (' + r12 + ' in 2 overs)'; } }
           angTxt = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${A.team} vs ${A.opp} · ${A.venue === '?' ? 'venue ?' : A.venue}${A.toss === null ? '' : ' · toss ' + ['won, bat', 'won, field', 'lost'][A.toss]}<br>past innings from ${A.pos} · ${A.out.length} combinations checked, ${A.out.filter(o => o.under === null).length} never happened from here:<br>` +
             A.out.filter(o => o.under !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => o.under === null ? `${o.name}: never at this position` : (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${s.yes} ${o.over}/${o.n} · under ${s.no} ${o.uN}/${o.n} · last: ${o.recent.join(', ')}`).join('<br>') + '</div>';
