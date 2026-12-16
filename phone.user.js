@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.15
+// @version      11.16
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -930,7 +930,7 @@ function crexMatchRows(docs, cps) {
   const waitT = setInterval(() => { if (!started && looksLikeMarket()) { started = true; clearInterval(waitT); start(); } }, 3000);
   function start() {
   window.addEventListener('hashchange', () => location.reload());
-  const MID = (location.hash.match(/fullMarket\/([\w-]+)/) || [])[1] || (() => { let tn = ''; try { const v = parseVegas(bodyText(), document.title); tn = v.odds.map(o => o.team).concat(v.teams || []).slice(0, 2).join('_'); } catch (e) { }   // pages without a match id in the address: add the team names so two matches never share one id
+  const MID = (location.hash.match(/fullMarket\/([\w-]+)/) || [])[1] || (() => { let tn = ''; try { const v = parseVegas(bodyText(), document.title); tn = v.odds.map(o => o.team).concat(v.teams || []).slice(0, 2).join('_') || [...new Set(v.sessions.map(x => x.team).filter(Boolean))].join('_'); } catch (e) { }   // pages without a match id in the address: add the team names so two matches never share one id
     return ((location.host + location.pathname + location.hash).replace(/[^\w-]+/g, '_').slice(-40) + '_' + tn.replace(/[^\w-]+/g, '_')).slice(-80); })();
   const store = (k, v) => (v === undefined ? GM_getValue(k) : GM_setValue(k, v));
   const box = document.createElement('div');
@@ -987,6 +987,9 @@ function crexMatchRows(docs, cps) {
   async function autoCrex() {
     const v = parseVegas(bodyText(), document.title); const names = v.odds.map(o => o.team).concat(v.teams || []).filter(Boolean);
     { const cur = store('crex_' + MID), m = cur && cur.match(/cricket-live-score\/([a-z0-9-]+?)-vs-([a-z0-9-]+)/i);   // a saved link from a different match (same page address reused): drop it
+      if (m && names.length < 2) { const ab = [...new Set(v.sessions.map(x => x.team).filter(Boolean))], a = m[1].replace(/-/g, '').toUpperCase(), bp = m[2].split('-'), codes = [a, bp[0].toUpperCase(), (bp[0] + (bp[1] || '')).toUpperCase()];
+        const fit = x => codes.some(c => [c, c.replace(/W/g, '')].some(y => y.length >= 2 && (y === x.toUpperCase().replace(/[^A-Z0-9]/g, '') || x.toUpperCase().startsWith(y) || y.startsWith(x.toUpperCase().replace(/[^A-Z0-9]/g, '')))));
+        if (ab.length && !ab.every(fit)) { store('crex_' + MID, ''); $('cb_crex').value = ''; crexState = null; auto.find = 'saved CREX link was for another match — finding this one…'; } }
       if (m && names.length >= 2) { const a = m[1].replace(/-/g, '').toUpperCase(), bp = m[2].split('-'), codes = [a, bp[0].toUpperCase(), (bp[0] + (bp[1] || '')).toUpperCase()];
         const [n0, n1] = names, fitB = n => codes.slice(1).some(c => okC(c, n)), aW = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + m[2].split('-').slice(0, 2).join('-')), pW = /women/i.test(bodyText().slice(0, 20000)) || / W$/.test(document.title);
         if (!((okC(a, n0) && fitB(n1)) || (okC(a, n1) && fitB(n0))) || catOf(n0 + ' ' + n1) !== catOf(m[1] + '-' + m[2].split('-').slice(0, 2).join('-'), 1)) { store('crex_' + MID, ''); $('cb_crex').value = ''; auto.find = 'saved CREX link was for another match: finding this one…'; } } }
@@ -1004,7 +1007,9 @@ function crexMatchRows(docs, cps) {
         const ok = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && (abbrMatch(y, n) || norm(n).replace(/ /g, '').startsWith(y.toLowerCase())));
         const hb = names.length >= 2 ? bs.filter(b => (ok(a, names[0]) && ok(b, names[1])) || (ok(a, names[1]) && ok(b, names[0]))) : (abbrs.some(x => x.startsWith(a.slice(0, 3)) || x.startsWith(bs[0].slice(0, 3))) ? [bs[0]] : []);
         // several matches can fit (South Africa v England and SA A v England Lions): keep the one whose team codes cover the most letters
-        if (names.length >= 2 && catOf(m[1] + '-' + bp.slice(0, 2).join('-'), 1) !== catOf(names[0] + ' ' + names[1])) continue;   // senior / A / U19 / Lions must agree
+        if (names.length >= 2 && catOf(m[1] + '-' + bp.slice(0, 2).join('-'), 1) !== catOf(names[0] + ' ' + names[1])) continue;
+        if (names.length < 2) { const lw = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + bp.slice(0, 2).join('-')), pw = abbrs.some(x => /W(U\d\d)?$/i.test(x)) || /women/i.test(bodyText().slice(0, 20000)); if (lw !== pw) continue;   // SL (men) never picks SL-W
+          if ((catOf(m[1] + '-' + bp.slice(0, 2).join('-'), 1) === 'u19') !== abbrs.some(x => /U-?19$/i.test(x))) continue; }   // senior / A / U19 / Lions must agree
         for (const b of hb) if (!best || a.length + b.length > best.n) best = { n: a.length + b.length, l }; }
       if (best) { const url = 'https://crex.com' + best.l; store('crex_' + MID, url); $('cb_crex').value = url; auto.find = ''; return; }
     }
@@ -1222,6 +1227,8 @@ function crexMatchRows(docs, cps) {
     const cd = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/W/g, ''), same = (x, t) => { if (!t) return false; if (cd(x) === cd(t) || cd(t).startsWith(cd(x)) || cd(x).startsWith(cd(t)) || abbrMatch(x, t)) return true;
       const b0 = cd(x).replace(/U\d\d$/, ''), ws = String(t).split(/\s+/).filter(w => !/^(women|w|u\d\d|a|xi)$/i.test(w));   // THAWU19 ~ Thailand U19 Women, SLW ~ Sri Lanka Women, INDA ~ India A
       return ws.length > 0 && [b0, b0.replace(/A$/, '')].some(base => base.length >= 2 && (base === ws.map(w => w[0]).join('').toUpperCase() || (base.length >= 3 && ws[0].toUpperCase().startsWith(base.slice(0, 3))))); };
+    { const ab = [...new Set(v.sessions.map(x => x.team).filter(Boolean))];
+      if (ab.length && !ab.some(x => same(x, st.team) || same(x, st.opp))) { store('crex_' + MID, ''); $('cb_crex').value = ''; crexState = null; autoAt = 0; auto.find = `lines are for ${ab.join('/')}, CREX link was ${st.team} v ${st.opp} — finding the right match…`; $('cb_st').textContent = auto.find; return; } }
     const isBat = x => !x || same(x, st.team) || !same(x, st.opp);   // only a line that clearly names the other side counts as theirs
     const otherLines = v.sessions.filter(s => s.team && !isBat(s.team));
     if (st.inn === 1 && otherLines.length && (st.wkts >= 10 || st.balls >= (isOD ? 300 : 120))) {   // innings break
