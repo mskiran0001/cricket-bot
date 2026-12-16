@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.14
+// @version      11.15
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -810,18 +810,21 @@ function crexMatchRows(docs, cps) {
   async function settleClosed() {
     let bets = []; try { bets = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
     let changed = 0;
-    for (const b of bets) if (b.res === 'missed') { b.res = null; b.final = null; changed++; }   // 'missed' = the tab wasn't watching at that over: settle it exactly from CREX ball-by-ball instead
+    for (const b of bets) if (b.res === 'missed') { b.res = null; b.final = null; changed++; }
+    for (const b of bets) if (b.type === 'session' && b.res && b.final != null && b.runs != null && b.final < b.runs) { b.res = null; b.final = null; b.fixed = 1; changed++; }   // impossible: the total can't be below the score when the call was made (settled from incomplete CREX data)   // 'missed' = the tab wasn't watching at that over: settle it exactly from CREX ball-by-ball instead
     const todo = bets.filter(b => !b.res && Date.now() - (Date.parse(b.t) || 0) > 20 * 60e3);
     const byKey = {};
     for (const b of todo) { const url = b.crex || GM_getValue('crex_' + b.mid); /* the call carries its CREX link, so either device can settle it */ if (!url) continue; const k = url.split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); (byKey[k] = byKey[k] || []).push(b); }
     for (const [k, list] of Object.entries(byKey)) {
       const docs = await matchDocs(k); if (!docs.length) continue;
       const done = docs.some(d => d.type === 'wc');
-      const balls = inn => docs.filter(d => d.type === 'b' && d.inning === inn - 1 && typeof d.s === 'string' && /^\d+\/\d+$/.test(d.s)).map(d => { const [o, x] = String(d.o).split('.'); return { i: (+o) * 6 + (+(x || 0)), r: +d.s.split('/')[0], id: d.id }; }).sort((a, b) => a.id - b.id);
+      const balls = inn => docs.filter(d => d.type === 'b' && d.inning === inn - 1 && typeof d.s === 'string' && /^\d+\/\d+$/.test(d.s)).map(d => { const [o, x] = String(d.o).split('.'); return { i: (+o) * 6 + (+(x || 0)), r: +d.s.split('/')[0], w: +d.s.split('/')[1], id: d.id }; }).sort((a, b) => a.id - b.id);
       for (const b of list) {
         if (b.type === 'session') { const bl = balls(b.inn); if (!bl.length) continue; const last = bl[bl.length - 1];
           const ended = done || docs.some(d => d.type === 'b' && d.inning === b.inn);   // later innings started = this one is over
-          let h = null; for (const x of bl) if (x.i <= b.e) h = x; if (!(last.i >= b.e || ended)) continue; const fin = last.i >= b.e ? h : last; if (!fin) continue;
+          let h = null; for (const x of bl) if (x.i <= b.e) h = x; if (!(last.i >= b.e || ended)) continue;
+          if (last.i < b.e && !(last.w >= 10 || b.inn === 2)) continue;   // innings 'ended' early but not all out and not a finished chase: CREX data incomplete, try again later
+          const fin = last.i >= b.e ? h : last; if (!fin || (b.runs != null && fin.r < b.runs)) continue;
           b.final = fin.r; b.res = b.side === 'NO' ? (fin.r < b.line ? 'won' : 'lost') : (fin.r >= b.line ? 'won' : 'lost'); changed++; }
         if (b.type === 'player') { const w = docs.find(d => d.type === 'w' && d.inning === b.inn - 1 && samePl(d.player, b.name));
           let runs = w ? +w.r : null;
@@ -834,7 +837,7 @@ function crexMatchRows(docs, cps) {
       }
     }
     if (changed) { let cur = []; try { cur = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { }
-      const map = new Map(bets.map(b => [b.k, b])); GM_setValue('bets', JSON.stringify(cur.map(b => { const n = map.get(b.k); const reopen = b.res === 'missed' && /tab closed/.test(b.final || ''); return n && (!b.res || reopen) ? n : b; }))); }
+      const map = new Map(bets.map(b => [b.k, b])); GM_setValue('bets', JSON.stringify(cur.map(b => { const n = map.get(b.k); const reopen = b.res === 'missed' && /tab closed/.test(b.final || ''); return n && (!b.res || b.res === 'missed' || reopen || n.fixed) ? n : b; }))); }
   }
   window.__cbSettle = settleClosed;
   setTimeout(() => { settleClosed().catch(() => { }); }, 45000);
