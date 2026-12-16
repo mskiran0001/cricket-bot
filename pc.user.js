@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.17
+// @version      11.18
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -985,14 +985,19 @@ function crexMatchRows(docs, cps) {
     s = ' ' + s.toLowerCase() + ' '; return /u-? ?19|under ?19/.test(s) ? 'u19' : / lions /.test(s) ? 'lions' : / a /.test(s) ? 'a' : 'senior'; };
   const okC = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && (abbrMatch(y, n) || norm(n).replace(/ /g, '').startsWith(y.toLowerCase())));
   // past chases of a similar target: score at checkpoint c (or the final score if the chase ended earlier). This league first; too few → every league of the same format
-  function chaseList(pk, c, target) {
-    const one = (L, name) => { if (!L || !L.X || !L.cps.includes(c)) return []; const n = L.cps.length, i = L.cps.indexOf(c), out = [];
+  function chaseList(pk, c, target, st) {
+    const ov = st ? st.balls / 6 : 0;
+    const one = (L, name, pos) => { if (!L || !L.X || !L.cps.includes(c)) return []; const n = L.cps.length, i = L.cps.indexOf(c), out = [];
+      const pc = pos ? L.cps.filter(x => x <= ov && x < c).pop() : null, pi = pc != null ? L.cps.indexOf(pc) : -1;
       for (const r of L.X.r) { if (r[4] !== 2) continue; const tg = r[7 + 2 * n]; if (!(tg >= target - 15 && tg <= target + 15)) continue;
+        if (pi >= 0) { const sp = r[6 + pi], wp = r[6 + n + pi], runsAt = st.runs - (ov - pc) * (st.runs / Math.max(ov, 0.1)); if (sp == null || Math.abs(sp - runsAt) > 12 || Math.abs((wp || 0) - st.wkts) > 2) continue; }
         let v = r[6 + i]; if (v == null) { for (let k = i - 1; k >= 0; k--) if (r[6 + k] != null) { v = r[6 + k]; break; } } if (v != null) out.push([r[0], v]); }
       return out; };
-    const L0 = T.P[pk]; if (!L0) return null; let rows = one(L0), src = pk;
-    if (rows.length < 12) { for (const k of Object.keys(T.P)) if (k !== pk && T.P[k].fmt === L0.fmt && /women/i.test(k) === /women/i.test(pk)) rows = rows.concat(one(T.P[k]).map(x => [x[0] - 1e5 * (k === pk ? 0 : 1), x[1]])); src = rows.length ? pk + ' + other leagues' : pk; }
-    rows.sort((a, b) => b[0] - a[0]); return { list: rows.map(x => x[1]), src };
+    const L0 = T.P[pk]; if (!L0) return null;
+    const build = pos => { let rows = one(L0, pk, pos), src = pk;
+      if (rows.length < 12) { for (const k of Object.keys(T.P)) if (k !== pk && T.P[k].fmt === L0.fmt && /women/i.test(k) === /women/i.test(pk)) rows = rows.concat(one(T.P[k], k, pos).map(x => [x[0] - 1e5, x[1]])); src = pk + ' + other leagues'; }
+      rows.sort((a, b) => b[0] - a[0]); return { list: rows.map(x => x[1]), src, pos }; };
+    const P = st ? build(true) : null; return P && P.list.length >= 8 ? P : build(false);
   }
   async function autoCrex() {
     const v = parseVegas(bodyText(), document.title); const names = v.odds.map(o => o.team).concat(v.teams || []).filter(Boolean);
@@ -1298,9 +1303,10 @@ function crexMatchRows(docs, cps) {
             else if (j.level === 'green' || j.level === 'amber') j.call += ' · chance ' + pc; }
           // CHASE RULE: in a chase the target decides how teams bat. The line must also hold in past chases of a similar target (±15), or it is no call.
           // (GG chasing 221 in the ILT20 Qualifier: 20 ov 192 looked NO 95% from all innings, but ILT20 chases of 206–236 made 210, 171, 188, 194, 191, 74, 163, 206, 108, 155 — 192+ in 3 of 10)
-          if (side && st.inn === 2 && st.target) { const CH = chaseList(st.pk, cA, st.target);
+          if (st.inn === 2 && st.target) { const side0 = side; const side = side0 || 'NO'; const CH = chaseList(st.pk, cA, st.target, st);
             if (CH && CH.list.length >= 6) { const pC = side === 'NO' ? CH.list.filter(x => x < s.no).length / CH.list.length : CH.list.filter(x => x > s.yes).length / CH.list.length, pcC = Math.round(pC * 100) + '%';
-              const txtC = `chases of ${st.target - 15}–${st.target + 15} (${CH.src}): ${CH.list.slice(0, 12).join(', ')} → ${side} ${pcC}`;
+              const txtC = `chases of ${st.target - 15}–${st.target + 15}${CH.pos ? ' from a similar position' : ''} (${CH.src}, ${CH.list.length}): ${CH.list.slice(0, 12).join(', ')} → ${side} ${pcC}`;
+              j.pNo = CH.list.filter(x => x < s.no).length / CH.list.length; j.pYes = CH.list.filter(x => x > s.yes).length / CH.list.length;   // the headline chance in a chase = what similar chases did
               if (j.level === 'green' && pC < 0.9) { j.level = pC >= 0.85 ? 'amber' : 'none'; j.call = (pC >= 0.85 ? 'GOOD BET ' + j.call.replace(/^ALL-IN OK /, '') : 'skip') + ' (' + txtC + ')'; }
               else if (j.level === 'amber' && pC < 0.85) { j.level = 'none'; j.call = 'skip (' + txtC + ')'; }
               else if (j.level === 'none' && /^WAIT/.test(j.call) === false && pC < 0.85) j.call = j.call.replace(/^skip \(/, 'skip (' + txtC + ' · ');
