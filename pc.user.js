@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.18
+// @version      11.19
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1254,6 +1254,7 @@ function crexMatchRows(docs, cps) {
     const SESS = isOD ? [5, 10, 15, 20, 25, 30, 35, 40, 45, 50] : [6, 10, 15, 20];
     // a team-total line can never be below the runs already scored: small numbers (6/6 at 150/2) are 'runs in that one over' markets — not sessions
     v.sessions = v.sessions.filter(s => SESS.includes(+s.over) && !((s.inns || st.inn) === st.inn && Math.max(s.no, s.yes) < st.runs) && Math.max(s.no, s.yes) >= Math.max(20, s.over * 2.5));   // e.g. '36 over ENG run 6/6' = runs in that one over  // Premium 'innings total' = last checkpoint (20 / 50 overs)
+    let PIT = null; try { const w0 = st.pk && winCheck(st, pageTxt || '', {}); PIT = w0 && w0.pitch; } catch (e) { }   // batting / bowling pitch read from the target or the scoring rate vs this venue
     for (const s of v.sessions) {
       if (s.inns && s.inns !== st.inn) continue;  // Premium line for the other innings
       if (s.team && !isBat(s.team)) { rows.push({ lvl: 'none', html: `<b>${s.over} ov ${s.team}</b> ${s.no}/${s.yes} → checked when ${s.team}'s innings starts`, key: 's' + s.over + s.team }); continue; }
@@ -1303,9 +1304,9 @@ function crexMatchRows(docs, cps) {
             else if (j.level === 'green' || j.level === 'amber') j.call += ' · chance ' + pc; }
           // CHASE RULE: in a chase the target decides how teams bat. The line must also hold in past chases of a similar target (±15), or it is no call.
           // (GG chasing 221 in the ILT20 Qualifier: 20 ov 192 looked NO 95% from all innings, but ILT20 chases of 206–236 made 210, 171, 188, 194, 191, 74, 163, 206, 108, 155 — 192+ in 3 of 10)
-          if (st.inn === 2 && st.target) { const side0 = side; const side = side0 || 'NO'; const CH = chaseList(st.pk, cA, st.target, st);
-            if (CH && CH.list.length >= 6) { const pC = side === 'NO' ? CH.list.filter(x => x < s.no).length / CH.list.length : CH.list.filter(x => x > s.yes).length / CH.list.length, pcC = Math.round(pC * 100) + '%';
-              const txtC = `chases of ${st.target - 15}–${st.target + 15}${CH.pos ? ' from a similar position' : ''} (${CH.src}, ${CH.list.length}): ${CH.list.slice(0, 12).join(', ')} → ${side} ${pcC}`;
+          if (st.inn === 2 && st.target) { const sideC = side || 'NO'; const CH = chaseList(st.pk, cA, st.target, st);
+            if (CH && CH.list.length >= 6) { const pC = sideC === 'NO' ? CH.list.filter(x => x < s.no).length / CH.list.length : CH.list.filter(x => x > s.yes).length / CH.list.length, pcC = Math.round(pC * 100) + '%';
+              const txtC = `chases of ${st.target - 15}–${st.target + 15}${CH.pos ? ' from a similar position' : ''} (${CH.src}, ${CH.list.length}): ${CH.list.slice(0, 12).join(', ')} → ${sideC} ${pcC}`;
               j.pNo = CH.list.filter(x => x < s.no).length / CH.list.length; j.pYes = CH.list.filter(x => x > s.yes).length / CH.list.length;   // the headline chance in a chase = what similar chases did
               if (j.level === 'green' && pC < 0.9) { j.level = pC >= 0.85 ? 'amber' : 'none'; j.call = (pC >= 0.85 ? 'GOOD BET ' + j.call.replace(/^ALL-IN OK /, '') : 'skip') + ' (' + txtC + ')'; }
               else if (j.level === 'amber' && pC < 0.85) { j.level = 'none'; j.call = 'skip (' + txtC + ')'; }
@@ -1340,7 +1341,6 @@ function crexMatchRows(docs, cps) {
     }
     for (const p of v.players) if (p.no == null) { const lp = lastPl[MID + '|' + p.name]; if (lp) Object.assign(p, { no: lp.no, yes: lp.yes, noRate: lp.noRate, yesRate: lp.yesRate }); }
     v.players.forEach(p => { if (p.no != null && p.status === 'open') lastPl[MID + '|' + p.name] = { no: p.no, yes: p.yes, noRate: p.noRate, yesRate: p.yesRate }; });
-    let PIT = null; try { const w0 = st.pk && winCheck(st, pageTxt || '', {}); PIT = w0 && w0.pitch; } catch (e) { }   // batting / bowling pitch read from the target or the scoring rate vs this venue
     for (const p of v.players) {
       if (p.no == null) { rows.push({ lvl: 'none', html: `<b>${p.name}</b> · line ${p.status.toLowerCase()} → wait`, key: 'p' + p.name }); continue; }
       const sur = p.name.split(' ').slice(-1)[0].toLowerCase();
