@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.19
+// @version      11.20
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -936,7 +936,7 @@ function crexMatchRows(docs, cps) {
   const box = document.createElement('div');
   box.id = 'cbot';
   box.style.cssText = 'position:fixed;right:8px;bottom:8px;width:440px;max-height:70vh;overflow:auto;z-index:2147483647;background:#111;color:#eee;font:12px/1.35 Arial;border:2px solid #444;border-radius:8px;padding:8px;box-shadow:0 4px 18px #000a';
-  box.innerHTML = `<div style="display:flex;gap:6px;align-items:center"><b>Cricket bot</b><span id="cb_st" style="flex:1;color:#9cf"></span><button id="cb_min">_</button></div>
+  box.innerHTML = `<div style="display:flex;gap:6px;align-items:center"><b>Cricket bot</b><span id="cb_st" style="flex:1;color:#9cf"></span><span id="cb_mini" style="display:none;color:#fc6;font-weight:bold;max-width:45vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"></span><button id="cb_min">_</button></div>
   <div id="cb_body"><input id="cb_crex" placeholder="Paste CREX match URL" style="width:100%;margin:4px 0;color:#000;background:#fff;border:1px solid #888"/>
   <input id="cb_season" placeholder="Season 1st-inn totals of batting team (e.g. 185,202,124,179)" style="display:none;width:100%;margin:0 0 4px"/>
   <div id="cb_hub"></div><div id="cb_tally" style="margin:4px 0;padding:4px;border:1px solid #333;border-radius:4px"></div><div id="cb_sync" style="font-size:11px;color:#9cf;cursor:pointer;margin:-2px 0 4px"></div><div id="cb_out"></div>
@@ -947,7 +947,20 @@ function crexMatchRows(docs, cps) {
   $('cb_season').value = store('season_' + MID) || '';
   $('cb_crex').onchange = e => { store('crex_' + MID, e.target.value.trim()); crexState = null; };
   $('cb_season').onchange = e => store('season_' + MID, e.target.value.trim());
-  $('cb_min').onclick = () => { const b = $('cb_body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
+  // small mode: only a short bar (bot name + best call) so the betting buttons underneath stay free; remembered on this device. Drag the bar to move the panel.
+  const setMin = on => { if (!$('cb_mini')) return; $('cb_body').style.display = on ? 'none' : ''; $('cb_st').style.display = on ? 'none' : ''; $('cb_mini').style.display = on ? '' : 'none';
+    box.style.width = on ? 'auto' : ''; box.style.maxWidth = on ? '60vw' : ''; box.style.padding = on ? '4px 8px' : '8px'; $('cb_min').textContent = on ? '▢' : '_'; GM_setValue('cb_small', on ? 1 : 0); };
+  $('cb_min').onclick = () => setMin($('cb_body').style.display !== 'none');
+  { const hd = box.firstElementChild; if (hd && hd.addEventListener) { let d = null;
+    const st0 = GM_getValue('cb_pos'); if (st0) { try { const p = JSON.parse(st0); box.style.bottom = p.b + 'px'; box.style.right = p.r + 'px'; } catch (e) { } }
+    const start = (x, y, t) => { if (t && t.tagName === 'BUTTON') return; d = { x, y, b: parseFloat(box.style.bottom) || 8, r: parseFloat(box.style.right) || 8 }; };
+    const move = (x, y, ev) => { if (!d) return; const b = Math.max(0, Math.min(innerHeight - 40, d.b - (y - d.y))), r = Math.max(0, Math.min(innerWidth - 60, d.r - (x - d.x))); box.style.bottom = b + 'px'; box.style.right = r + 'px'; if (ev && ev.cancelable) ev.preventDefault(); };
+    const end = () => { if (d) GM_setValue('cb_pos', JSON.stringify({ b: parseFloat(box.style.bottom), r: parseFloat(box.style.right) })); d = null; };
+    hd.addEventListener('touchstart', e => start(e.touches[0].clientX, e.touches[0].clientY, e.target), { passive: true });
+    hd.addEventListener('touchmove', e => move(e.touches[0].clientX, e.touches[0].clientY, e), { passive: false });
+    hd.addEventListener('touchend', end); hd.addEventListener('mousedown', e => start(e.clientX, e.clientY, e.target));
+    addEventListener('mousemove', e => move(e.clientX, e.clientY)); addEventListener('mouseup', end); hd.style.cursor = 'move'; hd.style.touchAction = 'none'; } }
+  setTimeout(() => { if (GM_getValue('cb_small')) setMin(true); }, 0);
   let muted = false; $('cb_mute').onclick = e => { muted = !muted; e.target.textContent = muted ? 'Unmute' : 'Mute'; };
 
   // ---- logging ----
@@ -1575,6 +1588,8 @@ function crexMatchRows(docs, cps) {
       $('cb_sync').textContent = 'sync PC + phone: ' + (se ? se : sa ? 'on, last ' + Math.round((Date.now() - sa) / 60e3) + ' min ago' : 'starting…'); }
     rows.sort((a, b) => (b.lvl === 'green') - (a.lvl === 'green') || (b.lvl === 'amber') - (a.lvl === 'amber'));
     // compact: one line per bet; the long check lists stay hidden until you tap that line
+    { const top = rows.find(r => r.lvl === 'green') || rows.find(r => r.lvl === 'amber'), mi = $('cb_mini');
+      if (mi) { mi.textContent = top ? (top.lvl === 'green' ? '🟢 ALL-IN ' : '🟡 GOOD ') + top.html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').slice(0, 60) : 'no bet now'; mi.style.color = top ? (top.lvl === 'green' ? '#5d5' : '#fc6') : '#888'; } }
     $('cb_out').innerHTML = rows.map(r => { const ok = r.okey || r.key, op = openRows.has(ok), hasD = r.html.includes(DSTY);
       return `<div data-k="${ok.replace(/"/g, '')}" style="cursor:${hasD ? 'pointer' : 'default'};padding:3px 4px;margin:2px 0;border-radius:4px;background:${color(r.lvl)}">${hasD ? (op ? '▾ ' : '▸ ') : ''}${r.html.split(DSTY).join(`<div class="cbd" style="display:${op ? 'block' : 'none'};color:#aaa;font-size:11px;margin:2px 0 0 8px">`)}</div>`; }).join('') +
       '<div style="color:#888;margin-top:4px">Edges use history + momentum + season input. Always sanity-check live hitters, bowlers left and power surge.</div>';
