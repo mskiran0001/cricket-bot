@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.20
+// @version      11.21
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -1395,12 +1395,19 @@ function crexMatchRows(docs, cps) {
           const wOf = x => (x.same ? 2 : 1) * (ten.indexOf(x) < 10 ? 1 : 0.7), wY = done.filter(x => x.runs >= p.yes).reduce((a, x) => a + wOf(x), 0), wN = done.filter(x => x.runs < p.no && !x.notOut).reduce((a, x) => a + wOf(x), 0);   // last 10 innings count double   // a not-out under the line proves nothing: left out
           const pCrex = n ? wY / (wY + wN) : null, pY = pCrex != null && fullH ? 0.6 * pCrex + 0.4 * fullH.p : pCrex != null ? pCrex : fullH ? fullH.p : null;   // CREX recent 60%, full history 40%
           const sideC = pY == null ? null : pY >= 0.5 ? 'YES' : 'NO'; let pc = pY == null ? 0 : sideC === 'YES' ? pY : 1 - pY;
+          // EVERY SOURCE MUST AGREE (Mitchell Owen NO 24 from 4*: converted one-day runs said NO 6/6, but his raw scores 33 and 25 cleared 24 and his own T20 history was 12/24 = 50%):
+          // the chance used is the weakest of — the blend, his raw CREX runs (no format conversion), and his full T20/one-day history
+          let weakTxt = '';
+          if (sideC) { const dR = ten.filter(x => x.orig >= cur), yR = dR.filter(x => x.orig >= p.yes).length, nR = dR.filter(x => x.orig < p.no && !x.notOut).length;
+            const srcs = []; if (yR + nR >= 3) srcs.push(['raw CREX runs ' + (sideC === 'YES' ? yR : nR) + '/' + (yR + nR), sideC === 'YES' ? yR / (yR + nR) : nR / (yR + nR)]);
+            if (fullH && fullH.n >= 5) srcs.push(['his full history ' + (sideC === 'YES' ? fullH.y : fullH.n - fullH.y) + '/' + fullH.n, sideC === 'YES' ? fullH.p : 1 - fullH.p]);
+            const w = srcs.filter(s => s[1] < pc).sort((a, b) => a[1] - b[1])[0]; if (w) { pc = w[1]; weakTxt = ' · weakest check: ' + w[0] + ' = ' + Math.round(w[1] * 100) + '%'; } }
           const hist = sideC === 'YES' ? PA.yesVotes : PA.noVotes, histNo = sideC === 'YES' ? PA.noVotes : PA.yesVotes, histAgainst = PA.used >= 5 && histNo >= 0.7 * PA.used;
           const lst = ten.slice(0, 15).map(x => x.orig + (x.notOut ? '*' : '') + (x.same ? '' : ' (' + x.fmt + ')')).join(', ') + (ten.length > 15 ? ' …' : '');
           if (PIT && sideC && pc < 0.9 && ((/batting|scoring fast/i.test(PIT) && sideC === 'NO') || (/bowling|scoring slow/i.test(PIT) && sideC === 'YES'))) { pc = Math.min(pc, 0.74); }   // against the pitch: only a 90%+ case survives
           if (sideC && pc >= 0.9 && n >= 6 && (!fullH || fullH.n >= 8) && !histAgainst) { j.call = 'ALL-IN OK ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n; j.level = 'green'; }
-          else if (sideC && pc >= 0.7 && (n >= 5 || (fullH && fullH.n >= 10)) && !histAgainst) { j.call = 'GOOD BET ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n + ' (not all-in)'; j.level = 'amber'; }
-          else { j.call = sideC ? 'lean ' + sideC + ' ' + Math.round(pc * 100) + '% (under 70%: no bet)' + (histAgainst ? ', older history disagrees' : '') : 'skip · no innings past ' + cur; j.level = 'none'; }
+          else if (sideC && pc >= 0.7 && (n >= 5 || (fullH && fullH.n >= 10)) && !histAgainst) { j.call = 'GOOD BET ' + sideC + ' ' + (sideC === 'YES' ? p.yes : p.no) + ' · CREX ' + (sideC === 'YES' ? yesN : noN) + '/' + n + ' (not all-in)' + weakTxt; j.level = 'amber'; }
+          else { j.call = sideC ? 'lean ' + sideC + ' ' + Math.round(pc * 100) + '% (under 70%: no bet)' + weakTxt + (histAgainst ? ', older history disagrees' : '') : 'skip · no innings past ' + cur; j.level = 'none'; }
           pb = j.level === 'none' ? null : { tier: j.level === 'green' ? 'all-in' : 'good', type: 'player', label: p.name + ' runs', name: p.name, inn: st.inn, side: sideC, line: sideC === 'YES' ? p.yes : p.no, pk: st.pk };
           j.note = (PIT ? PIT + ' · ' : '') + (ten.length ? `CREX ${ten.length} innings (newest first): ${lst}` : fRaw.length ? `CREX: ${fRaw.length} innings read, none in this format` : 'CREX form not read') + (fullH ? ` · his last ${oneDayM ? 'one-day' : 'T20'} innings in history (${fullH.name}): ${fullH.last} · all ${fullH.total}: from ${cur} reached ${p.yes} ${fullH.y}/${fullH.n}` : ' · full history: not matched') + ` · chance ${Math.round(pc * 100)}% ${sideC || ''}` + (j.note ? ' · ' + j.note : ''); }
         const angP = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">innings where he reached ${cur} · ${PA.out.length} checks, ${PA.out.filter(o => o.pYes === null).length} never happened:<br>` + PA.out.filter(o => o.pYes !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${p.yes} ${o.yes}/${o.n} · under ${p.no} ${o.under}/${o.n} · scores: ${o.list.join(', ')}`).join('<br>') + '</div>';
