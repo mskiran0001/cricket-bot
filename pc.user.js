@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.21
+// @version      11.22
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -996,7 +996,10 @@ function crexMatchRows(docs, cps) {
   // side type from names ("India A", "England U19", "England Lions") or CREX codes (inda, indw-a, ind-u19, eng-l): senior, A, U19 and Lions sides must never be mixed
   const catOf = (s, code) => { if (code) { const t = s.toLowerCase().split('-'); return t.some(x => /u-?19$/.test(x)) ? 'u19' : t.some(x => x === 'l' || x === 'lions') ? 'lions' : t.some(x => x === 'a') ? 'a' : 'senior'; }
     s = ' ' + s.toLowerCase() + ' '; return /u-? ?19|under ?19/.test(s) ? 'u19' : / lions /.test(s) ? 'lions' : / a /.test(s) ? 'a' : 'senior'; };
-  const okC = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && (abbrMatch(y, n) || norm(n).replace(/ /g, '').startsWith(y.toLowerCase())));
+  // team names read from a page can carry extra words ("Live Statement Hobart Hurricanes", "Brisbane Heat Cricket"): try every run of words in the name
+  const JUNK = /^(live|statement|cricket|match|odds|bookmaker|market|in|play|inplay|fancy|premium|exchange|winner|vs|v)$/i;
+  const nameVars = n => { const w = String(n || '').split(/\s+/).filter(x => x && !JUNK.test(x)), out = [w.join(' ')]; for (let a = 0; a < w.length; a++) for (let b = a + 1; b <= w.length; b++) if (b - a < w.length) out.push(w.slice(a, b).join(' ')); return out.filter(Boolean); };
+  const okC = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && nameVars(n).some(m => abbrMatch(y, m) || norm(m).replace(/ /g, '').startsWith(y.toLowerCase())));
   // past chases of a similar target: score at checkpoint c (or the final score if the chase ended earlier). This league first; too few → every league of the same format
   function chaseList(pk, c, target, st) {
     const ov = st ? st.balls / 6 : 0;
@@ -1032,7 +1035,7 @@ function crexMatchRows(docs, cps) {
         // team codes can have hyphens (sa-a, eng-l): try the first one or two pieces after "vs"
         const a = m[1].replace(/-/g, '').toUpperCase(), bp = m[2].split('-'), bs = [bp[0], bp[0] + (bp[1] || '')].map(x => x.toUpperCase());
         // women's codes carry a W (indw-a, engw-u19): drop it when matching against "India A"
-        const ok = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && (abbrMatch(y, n) || norm(n).replace(/ /g, '').startsWith(y.toLowerCase())));
+        const ok = okC;
         const hb = names.length >= 2 ? bs.filter(b => (ok(a, names[0]) && ok(b, names[1])) || (ok(a, names[1]) && ok(b, names[0]))) : (abbrs.some(x => x.startsWith(a.slice(0, 3)) || x.startsWith(bs[0].slice(0, 3))) ? [bs[0]] : []);
         // several matches can fit (South Africa v England and SA A v England Lions): keep the one whose team codes cover the most letters
         if (names.length >= 2 && catOf(m[1] + '-' + bp.slice(0, 2).join('-'), 1) !== catOf(names[0] + ' ' + names[1])) continue;
