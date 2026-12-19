@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.23
+// @version      11.25
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -30,7 +30,12 @@
     let raw = GM_getValue('botdata_v1'), have = GM_getValue('botdata_ver');
     try { const ver = (await get(RAW + 'data/version.txt')).trim();
       if (!raw || ver !== have) { note('Cricket bot: downloading history (12 MB, once)…'); raw = await get(RAW + 'data/data.json'); JSON.parse(raw); GM_setValue('botdata_v1', raw); GM_setValue('botdata_ver', ver); note(''); } } catch (e) { if (!raw) { note('Cricket bot: could not download history (' + e.message + '), retrying in 1 min'); setTimeout(go, 60000); return; } }
-    try { main(JSON.parse(raw)); } catch (e) { console.log('bot error', e); }
+    // the bot's code is also downloaded (only when it changed): fixes arrive by themselves, nothing to install ever again
+    let code = GM_getValue('botcode_v1'), cver = GM_getValue('botcode_ver');
+    try { const v2 = (await get(RAW + 'code/version.txt')).trim(); if (!code || v2 !== cver) { const c = await get(RAW + 'code/bot.js'); new Function('T', 'GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_addValueChangeListener', 'GM_info', c); GM_setValue('botcode_v1', c); GM_setValue('botcode_ver', v2); code = c; } } catch (e) { console.log('bot code download', e); }
+    const T0 = JSON.parse(raw);
+    if (code) { try { new Function('T', 'GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_addValueChangeListener', 'GM_info', code)(T0, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_addValueChangeListener, { script: { version: 'live ' + (GM_getValue('botcode_ver') || '') } }); return; } catch (e) { console.log('downloaded bot code failed, using the built-in copy', e); } }
+    try { main(T0); } catch (e) { console.log('bot error', e); }
   };
   setTimeout(go, 1200);
 })();
@@ -999,7 +1004,10 @@ function crexMatchRows(docs, cps) {
   // team names read from a page can carry extra words ("Live Statement Hobart Hurricanes", "Brisbane Heat Cricket"): try every run of words in the name
   const JUNK = /^(live|statement|cricket|match|odds|bookmaker|market|in|play|inplay|fancy|premium|exchange|winner|vs|v)$/i;
   const nameVars = n => { const w = String(n || '').split(/\s+/).filter(x => x && !JUNK.test(x)), out = [w.join(' ')]; for (let a = 0; a < w.length; a++) for (let b = a + 1; b <= w.length; b++) if (b - a < w.length) out.push(w.slice(a, b).join(' ')); return out.filter(Boolean); };
-  const okC = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && nameVars(n).some(m => abbrMatch(y, m) || norm(m).replace(/ /g, '').startsWith(y.toLowerCase())));
+  const codeQ = (x, n) => { let q = 0; for (const y0 of [x, x.replace(/W$/i, ''), x.replace(/W/gi, '')]) { const y = y0.toLowerCase().replace(/[^a-z0-9]/g, ''); if (y.length < 2) continue;
+      for (const m of nameVars(n)) { const w = norm(m).split(' ').filter(Boolean); if (!w.length) continue; const ini = w.map(s => s[0]).join(''), flat = w.join('');
+        if (ini === y || ini === y.replace(/u?19$/, '')) q = Math.max(q, 3); else if (flat.startsWith(y)) q = Math.max(q, 2); else if (y.length >= 3 && abbrMatch(y, m)) q = Math.max(q, 1); } } return q; };
+  const okC = (x, n) => codeQ(x, n) > 0; const okC_old = (x, n) => [x, x.replace(/W/g, '')].some(y => y.length >= 2 && nameVars(n).some(m => abbrMatch(y, m) || norm(m).replace(/ /g, '').startsWith(y.toLowerCase())));
   // past chases of a similar target: score at checkpoint c (or the final score if the chase ended earlier). This league first; too few → every league of the same format
   function chaseList(pk, c, target, st) {
     const ov = st ? st.balls / 6 : 0;
@@ -1022,7 +1030,7 @@ function crexMatchRows(docs, cps) {
         const fit = x => codes.some(c => [c, c.replace(/W/g, '')].some(y => y.length >= 2 && (y === x.toUpperCase().replace(/[^A-Z0-9]/g, '') || x.toUpperCase().startsWith(y) || y.startsWith(x.toUpperCase().replace(/[^A-Z0-9]/g, '')))));
         if (ab.length && !ab.some(fit)) forceFind = ab; }   // re-search; the link is only replaced by a better one
       if (m && names.length >= 2) { const a = m[1].replace(/-/g, '').toUpperCase(), bp = m[2].split('-'), codes = [a, bp[0].toUpperCase(), (bp[0] + (bp[1] || '')).toUpperCase()];
-        const [n0, n1] = names, fitB = n => codes.slice(1).some(c => okC(c, n)), aW = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + m[2].split('-').slice(0, 2).join('-')), pW = /women/i.test(bodyText().slice(0, 20000)) || / W$/.test(document.title);
+        const [n0, n1] = names, fitB = n => codes.slice(1).some(c => okC(c, n)), aW = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + m[2].split('-').slice(0, 2).join('-')), pW = names.some(n => /women|\bW$/i.test(n)) || / W$|women/i.test(document.title);
         if (!((okC(a, n0) && fitB(n1)) || (okC(a, n1) && fitB(n0))) || catOf(n0 + ' ' + n1) !== catOf(m[1] + '-' + m[2].split('-').slice(0, 2).join('-'), 1)) { store('crex_' + MID, ''); $('cb_crex').value = ''; auto.find = 'saved CREX link was for another match: finding this one…'; } } }
     const cur0 = store('crex_' + MID); if ((cur0 && !forceFind) || Date.now() - autoAt < 60000) return; autoAt = Date.now();
     const abbrs = [...new Set(v.sessions.map(x => x.team))];
@@ -1039,9 +1047,12 @@ function crexMatchRows(docs, cps) {
         const hb = names.length >= 2 ? bs.filter(b => (ok(a, names[0]) && ok(b, names[1])) || (ok(a, names[1]) && ok(b, names[0]))) : (abbrs.some(x => x.startsWith(a.slice(0, 3)) || x.startsWith(bs[0].slice(0, 3))) ? [bs[0]] : []);
         // several matches can fit (South Africa v England and SA A v England Lions): keep the one whose team codes cover the most letters
         if (names.length >= 2 && catOf(m[1] + '-' + bp.slice(0, 2).join('-'), 1) !== catOf(names[0] + ' ' + names[1])) continue;
-        if (names.length < 2) { const lw = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + bp.slice(0, 2).join('-')), pw = abbrs.some(x => /W(U\d\d)?$/i.test(x)) || /women/i.test(bodyText().slice(0, 20000)); if (lw !== pw) continue;   // SL (men) never picks SL-W
+        if (names.length < 2) { const lw = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + bp.slice(0, 2).join('-')), pw = abbrs.some(x => /W(U\d\d)?$/i.test(x)) || names.some(n => /women|\bW$/i.test(n)) || / W$|women/i.test(document.title);   // only THIS match's names: menus listing other (women's) matches don't count if (lw !== pw) continue;   // SL (men) never picks SL-W
           if ((catOf(m[1] + '-' + bp.slice(0, 2).join('-'), 1) === 'u19') !== abbrs.some(x => /U-?19$/i.test(x))) continue; }   // senior / A / U19 / Lions must agree
-        for (const b of hb) if (!best || a.length + b.length > best.n) best = { n: a.length + b.length, l }; }
+        const lwA = /(^|-)\w*w(-|$)/i.test(m[1] + '-' + bp.slice(0, 2).join('-')), pwA = abbrs.some(x => /W(U\d\d)?$/i.test(x)) || names.some(n => /women|\bW$/i.test(n)) || / W$|women/i.test(document.title);
+        if (lwA !== pwA) continue;   // a men's page never takes a women's match (and the reverse)
+        for (const b of hb) { const q = names.length >= 2 ? Math.max(codeQ(a, names[0]) + codeQ(b, names[1]), codeQ(a, names[1]) + codeQ(b, names[0])) : 1, n = q * 100 + a.length + b.length;
+          if (!best || n > best.n) best = { n, l }; } }
       if (best) { const url = 'https://crex.com' + best.l; if (cur0 && url.split('?')[0] === cur0.split('?')[0]) { forceFind = null; auto.find = ''; return; } store('crex_' + MID, url); $('cb_crex').value = url; crexState = null; forceFind = null; auto.find = ''; return; }
     }
     if (cur0) { auto.find = ''; return; }   // nothing better found: keep the link that is set
