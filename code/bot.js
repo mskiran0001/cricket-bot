@@ -1,3 +1,13 @@
+// calls taken out of the record (30 Dec review): match-winner backs are no longer bets, and a session NO that today's rules would not make
+// (set batters: the line needed less than 1.5/ov above their rate; or 2 overs or less left with the line under 6 runs above the current rate) is not counted
+function voidBet(b) {
+  if (!b) return null;
+  if (b.type === 'match') return 'match winner is no longer a bet';
+  if (b.type === 'session' && b.side === 'NO' && b.state) { const m = String(b.state).match(/(\d+)\/(\d+) \((\d+)\.(\d)\)/), ov = String(b.label || '').match(/(\d+) ov/);
+    if (m && ov) { const runs = +m[1], balls = +m[3] * 6 + +m[4], e = +ov[1] * 6, left = e - balls; if (balls >= 12 && left > 0) { const cur = runs / balls * 6, req = (b.line - runs) / left * 6;
+      if (req - cur < 1.5) return 'set batters'; if (left <= 12 && b.line - (runs + cur * left / 6) < 6) return 'short window'; } } }
+  return null;
+}
 // ---- network guard (30 Dec): every request gets a timeout, and crex.com page reads share 4 slots with player pages first,
 // so a slow history download can never freeze player form or the PC/phone sync ----
 GM_xmlhttpRequest = (function (raw) { const q = [], slots = { n: 0 };
@@ -595,7 +605,7 @@ function crexMatchRows(docs, cps) {
     const col = l => l === 'green' ? '#1f6f2f' : l === 'amber' ? '#8a7300' : '#1c1c1c';
     const render = () => { let hub = {}, bets = []; try { hub = JSON.parse(GM_getValue('hub') || '{}'); bets = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { }
       const live = Object.entries(hub).filter(([, h]) => Date.now() - h.t < 120000).sort((a, b) => (b[1].calls || []).length - (a[1].calls || []).length);
-      const tl = t => { const x = bets.filter(b => (b.tier || 'all-in') === t && (b.res === 'won' || b.res === 'lost')), w = x.filter(b => b.res === 'won').length; return `won ${w}, lost ${x.length - w}`; };
+      const tl = t => { const x = bets.filter(b => !voidBet(b) && (b.tier || 'all-in') === t && (b.res === 'won' || b.res === 'lost')), w = x.filter(b => b.res === 'won').length; return `won ${w}, lost ${x.length - w}`; };
       let html = `<div style="color:#9c9;font-size:11px">${GM_getValue('daily_summary') || 'daily history update: not run yet today'}</div><div style="font-size:16px;margin-bottom:6px"><b>Cricket bot – all matches</b> <span style="color:#9cf">${live.length} match tab${live.length === 1 ? '' : 's'} running · ALL-IN: ${tl('all-in')} · GOOD BET: ${tl('good')}</span></div>`;
       if (!live.length) html += '<div style="color:#aaa">No match tabs running. Open each match on Vegas in its own tab (the bot panel must be showing there).</div>';
       for (const [k, h] of live) { const ag = Date.now() - h.t > 20000 ? ` <span style="color:#f88">(no update for ${Math.round((Date.now() - h.t) / 1000)}s – open that tab once)</span>` : '';
@@ -1592,7 +1602,7 @@ function crexMatchRows(docs, cps) {
         const tt = (crexHtml.match(/<title>([^<]*)/) || [, ''])[1] + ' ' + crexHtml.slice(0, 20000).replace(/<[^>]+>/g, ' ');
         const wm = tt.match(/([A-Z][A-Za-z .'-]{2,40}?) won by/); if (!b.res && wm) { b.final = wm[1].trim() + ' won'; b.res = (abbrMatch(wm[1], b.team) || norm(b.team).includes(norm(wm[1]).split(' ')[0])) ? 'won' : 'lost'; } }
       if (b.res) saveBets(); }
-    { const tl = t => { const x = bets.filter(b => (b.tier || 'all-in') === t), d = x.filter(b => b.res === 'won' || b.res === 'lost'), w = d.filter(b => b.res === 'won').length; return `won ${w}, lost ${d.length - w}${x.length - d.length ? ', open ' + (x.length - d.length) : ''}`; };
+    { const tl = t => { const x = bets.filter(b => !voidBet(b) && (b.tier || 'all-in') === t), d = x.filter(b => b.res === 'won' || b.res === 'lost'), w = d.filter(b => b.res === 'won').length; return `won ${w}, lost ${d.length - w}${x.length - d.length ? ', open ' + (x.length - d.length) : ''}`; };
       $('cb_tally').innerHTML = bets.length ? `<b><span style="color:#5d5">ALL-IN</span>: ${tl('all-in')} · <span style="color:#dc3">GOOD BET</span>: ${tl('good')}</b>` : 'ALL-IN / GOOD BET calls: none yet'; }
     { const sa = GM_getValue('sync_at'), se = GM_getValue('sync_err');
       $('cb_sync').textContent = 'sync PC + phone: ' + (se ? se : sa ? 'on, last ' + Math.round((Date.now() - sa) / 60e3) + ' min ago' : 'starting…'); }
