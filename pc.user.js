@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot (Vegas + CREX)
 // @namespace    finlight.cricket
-// @version      11.26
+// @version      11.30
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -26,9 +26,14 @@
   const isMkt = () => /cricketbot-dashboard/.test(location.hash) || window.name === 'cricketbot_dash' || (document.body && /Match Odds|Bookmaker|Fancy|Premium Cricket|Match Winner| inn [^\n]{0,30} run\(/.test(document.body.innerText || ''));
   const get = url => new Promise((ok, no) => GM_xmlhttpRequest({ method: 'GET', url: url + '?t=' + Date.now(), timeout: 120000, onload: r => r.status === 200 ? ok(r.responseText) : no(new Error('HTTP ' + r.status)), onerror: no, ontimeout: no }));
   const note = t => { let b = document.getElementById('cb_loader'); if (!b) { b = document.createElement('div'); b.id = 'cb_loader'; b.style.cssText = 'position:fixed;right:6px;bottom:6px;z-index:2147483647;background:#111;color:#9cf;font:13px Arial;padding:8px 10px;border-radius:8px'; document.body.appendChild(b); } b.textContent = t; if (!t) b.remove(); };
+  // every page of an exchange site the bot has worked on also gets code/pilot.js (downloaded fresh, cached): auto-pilot and any future page-level helper
+  { const H = (() => { try { return JSON.parse(GM_getValue('mkt_hosts') || '[]'); } catch (e) { return []; } })();
+    if (H.includes(location.host)) { (async () => { let p = GM_getValue('pilot_v1'); try { const v = (await get(RAW + 'code/version.txt')).trim(); if (!p || v !== GM_getValue('pilot_ver')) { p = await get(RAW + 'code/pilot.js'); GM_setValue('pilot_v1', p); GM_setValue('pilot_ver', v); } } catch (e) { }
+      if (p) try { new Function('GM_getValue', 'GM_setValue', 'GM_xmlhttpRequest', p)(GM_getValue, GM_setValue, GM_xmlhttpRequest); } catch (e) { console.log('pilot', e); } })(); } }
   let tries = 0;
   const go = async () => {
     if (!isMkt()) { if (++tries < 300) setTimeout(go, 2000); return; }
+    if (!/crex\.com$/.test(location.host)) { try { const H = JSON.parse(GM_getValue('mkt_hosts') || '[]'); if (!H.includes(location.host)) { H.push(location.host); GM_setValue('mkt_hosts', JSON.stringify(H.slice(-20))); } } catch (e) { } }
     let raw = GM_getValue('botdata_v1'), have = GM_getValue('botdata_ver');
     try { const ver = (await get(RAW + 'data/version.txt')).trim();
       if (!raw || ver !== have) { note('Cricket bot: downloading history (12 MB, once)…'); raw = await get(RAW + 'data/data.json'); JSON.parse(raw); GM_setValue('botdata_v1', raw); GM_setValue('botdata_ver', ver); note(''); } } catch (e) { if (!raw) { note('Cricket bot: could not download history (' + e.message + '), retrying in 1 min'); setTimeout(go, 60000); return; } }
