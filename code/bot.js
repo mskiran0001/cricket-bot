@@ -580,7 +580,6 @@ function crexMatchRows(docs, cps) {
   const looksLikeMarket = () => { const t = bodyText(); return /fullMarket|market|event|match|premium|sport|cricket|game/i.test(location.href) && /Match Odds|Bookmaker|Fancy|Session|Min\/Max|Premium Cricket|Match Winner/i.test(t) || /Premium Cricket[\s\S]{0,3000}(Match Winner|Over\/Under)/i.test(t) || /\b\d{1,2}(?:\.\d)? Over [A-Z]{2,6}\b/.test(t) || /(1st|2nd) inn [^\n]{0,30} run\(/.test(t); };
   // ---- separate window: one dashboard for every match tab ----
   // Vegas rewrites the address (#/404), so also know the Dashboard window by its name
-  if (/cricketbot-dashboard/.test(location.hash) || window.name === 'cricketbot_dash') { const go = () => dashboard(); if (document.body) go(); else addEventListener('DOMContentLoaded', go); return; }
   function dashboard() {
     document.title = 'Cricket bot – all matches';
     const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#111;color:#eee;font:13px/1.4 Arial;overflow:auto;padding:10px';
@@ -810,13 +809,17 @@ function crexMatchRows(docs, cps) {
   const gx = (method, url, data) => new Promise((ok, no) => GM_xmlhttpRequest({ method, url, data, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, timeout: 20000, onload: r => ok(r), onerror: no, ontimeout: no }));
   // shared channel for THIS user's PC + phone (built into both files, nothing to set up). ntfy.sh keeps messages 12 h, and each device keeps its own full copy,
   // so every call ends up on both devices as long as each is opened at least once every 12 h of the other's last change
+  const DEVID = GM_getValue('dev_id') || (() => { const d = Math.random().toString(36).slice(2, 10); GM_setValue('dev_id', d); return d; })();
   const SYNC = 'https://ntfy.sh/' + (GM_getValue('sync_topic') || '');
   async function syncBets() {
     if (!/ntfy\.sh\/cbsync-/.test(SYNC)) { GM_setValue('sync_err', 'off on this device'); return; }
     let local = []; try { local = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
     const r = await gx('GET', SYNC + '/json?poll=1&since=all');
     if (r.status !== 200) { GM_setValue('sync_err', 'sync server answered ' + r.status); return; }
-    let remote = []; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) remote = remote.concat(JSON.parse(m.message).b || []); } catch (e) { } }
+    let remote = [], needAt = 0; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) { const o = JSON.parse(m.message); if (o.need && o.from !== DEVID) needAt = Math.max(needAt, (m.time || 0) * 1000); remote = remote.concat(o.b || []); } } catch (e) { } }
+    // a new device (or one that lost its records) asks once; every other device then resends its full list
+    if (!local.length && !remote.length && !GM_getValue('sync_asked')) { await gx('POST', SYNC, JSON.stringify({ need: 1, from: DEVID })); GM_setValue('sync_asked', String(Date.now())); }
+    if (needAt > (+GM_getValue('sync_pub') || 0)) GM_setValue('sync_hash', '');
     const M = new Map();
     const real = r => r === 'won' || r === 'lost';
     for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; if (b.res === 'missed') { b.res = null; b.final = null; } const o = M.get(k); if (!o || (!real(o.res) && real(b.res))) M.set(k, b); else if (!o.crex && b.crex) o.crex = b.crex; }
@@ -825,7 +828,7 @@ function crexMatchRows(docs, cps) {
     // publish when something changed (or every 10 h so the other device always finds the full list)
     const hash = merged.length + ':' + merged.filter(b => b.res).length + ':' + (merged.length ? merged[merged.length - 1].k : '');
     if (hash !== GM_getValue('sync_hash') || Date.now() - (+GM_getValue('sync_pub') || 0) > 10 * 3600e3) {
-      const send = merged.slice(-300), chunks = []; let cur = [];
+      const send = needAt ? merged : merged.slice(-300), chunks = []; let cur = [];
       for (const b of send) { cur.push(b); if (JSON.stringify({ b: cur }).length > 3800) { cur.pop(); if (cur.length) chunks.push(cur); cur = [b]; } }
       if (cur.length) chunks.push(cur);
       for (const ch of chunks) await gx('POST', SYNC, JSON.stringify({ b: ch }));
@@ -834,6 +837,8 @@ function crexMatchRows(docs, cps) {
   }
   setTimeout(() => { syncBets().catch(e => { GM_setValue('sync_err', 'no connection to the sync server'); }); }, 8000);
   setInterval(() => { syncBets().catch(e => { GM_setValue('sync_err', 'no connection to the sync server'); }); }, 60e3);
+  // the dashboard page also syncs (no Vegas login needed), so records move between devices from crex.com alone
+  if (/cricketbot-dashboard/.test(location.hash) || window.name === 'cricketbot_dash') { const go = () => dashboard(); if (document.body) go(); else addEventListener('DOMContentLoaded', go); return; }
   // ===== A / U19 / Lions / women's second-XI history: read BOTH sides' own CREX matches (any opponent, all years), 6 at a time =====
   function aSave(rows, done) {   // merge into the shared store (several tabs may read at once)
     let c = {}; try { c = JSON.parse(GM_getValue('ateam') || '{}'); } catch (e) { } if ((c.rows || []).some(r => !r.mk)) c = {};
