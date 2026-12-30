@@ -960,6 +960,10 @@ function crexMatchRows(docs, cps) {
   $('cb_bets').onclick = () => { const cols = ['t', 'pk', 'tier', 'type', 'label', 'side', 'line', 'odds', 'fair', 'p', 'state', 'final', 'res'];
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
+  // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
+  { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
+    setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
+      onload: r => { const v = (r.responseText || '').trim(); if (r.status === 200 && v && v !== GM_getValue('botcode_ver') && Date.now() - li > 120e3) location.reload(); } }); }, 5 * 60e3); }
   // daily automatic export for the review: the first match page of each new day saves the calls list and the line log to Downloads (desktop only)
   { const day = new Date().toISOString().slice(0, 10); if (!/Mobi|Android|iPhone/i.test(navigator.userAgent) && GM_getValue('auto_exp_day') !== day) { GM_setValue('auto_exp_day', day); setTimeout(() => { try { $('cb_bets').onclick(); setTimeout(() => { try { $('cb_csv').onclick(); } catch (e) { } }, 1500); } catch (e) { } }, 30000); } }
   $('cb_dash').onclick = () => window.open(location.origin + location.pathname + '#cricketbot-dashboard', 'cricketbot_dash', 'width=560,height=900');
