@@ -1,3 +1,10 @@
+// ---- network guard (30 Dec): every request gets a timeout, and crex.com page reads share 4 slots with player pages first,
+// so a slow history download can never freeze player form or the PC/phone sync ----
+GM_xmlhttpRequest = (function (raw) { const q = [], slots = { n: 0 };
+  const run = () => { while (slots.n < 4 && q.length) { q.sort((a, b) => a.pr - b.pr); const it = q.shift(); slots.n++; let done = false; const fin = f => function () { if (done) return; done = true; slots.n--; setTimeout(run, 0); if (f) f.apply(this, arguments); };
+      raw(Object.assign({}, it.o, { timeout: it.o.timeout || 25000, onload: fin(it.o.onload), onerror: fin(it.o.onerror), ontimeout: fin(it.o.ontimeout || it.o.onerror), onabort: fin(it.o.onabort || it.o.onerror) })); } };
+  return o => { const u = String(o.url || ''); if (!/^https:\/\/crex\.com\//.test(u)) return raw(Object.assign({}, o, { timeout: o.timeout || 25000, ontimeout: o.ontimeout || o.onerror }));
+    q.push({ o, pr: /\/player\//.test(u) ? 0 : /cricket-live-score/.test(u) ? 1 : 2 }); run(); }; })(GM_xmlhttpRequest);
 // ---- core logic (pure functions; testable in node) ----
 const PCT = T.pct;
 
