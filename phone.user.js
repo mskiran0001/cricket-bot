@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cricket Line Bot PHONE (full data)
 // @namespace    finlight.cricket.phone
-// @version      11.25
+// @version      11.26
 // @description  Cricket line bot: reads exchange lines, live CREX score and full history; updates itself from GitHub.
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
@@ -20,6 +20,8 @@
 
 (function () {
   if (window.top !== window.self) return;
+  // one-time device link: opening any page with #cbsync=<code> saves the private sync code on this device (it is never in the public files)
+  { const m = (location.hash || '').match(/cbsync=([A-Za-z0-9_-]{8,})/); if (m) { GM_setValue('sync_topic', m[1]); setTimeout(() => { const b = document.createElement('div'); b.style.cssText = 'position:fixed;left:50%;top:20px;transform:translateX(-50%);z-index:2147483647;background:#163;color:#fff;font:16px Arial;padding:14px 20px;border-radius:10px'; b.textContent = 'Cricket bot: this device is now linked — bets and records sync with your other devices.'; document.body.appendChild(b); }, 800); } }
   const RAW = 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/';
   const isMkt = () => /cricketbot-dashboard/.test(location.hash) || window.name === 'cricketbot_dash' || (document.body && /Match Odds|Bookmaker|Fancy|Premium Cricket|Match Winner| inn [^\n]{0,30} run\(/.test(document.body.innerText || ''));
   const get = url => new Promise((ok, no) => GM_xmlhttpRequest({ method: 'GET', url: url + '?t=' + Date.now(), timeout: 120000, onload: r => r.status === 200 ? ok(r.responseText) : no(new Error('HTTP ' + r.status)), onerror: no, ontimeout: no }));
