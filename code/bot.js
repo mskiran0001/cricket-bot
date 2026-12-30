@@ -1330,6 +1330,13 @@ function crexMatchRows(docs, cps) {
       if (!checked && j.level !== 'none') { j.level = 'none'; j.call = 'skip (history check not run)'; }  // green only through the full check
       const hasSeason = seasonList().s.length >= 3 || !!(st.pk && T.P[st.pk] && T.P[st.pk].R && T.P[st.pk].R[1]);
       if (st.balls < 18 && !hasSeason && st.inn === 1) { j.call = 'skip (add season totals)'; j.level = 'none'; }
+      // LESSONS FROM THE LOST CALLS (52 settled calls, 30 Dec):
+      // A) SET BATTERS: every ODI NO loss came with 1–2 wickets down while the side scored at the rate the line needed (IND 83/1, 127/1, SL 175/2).
+      //    A session NO now needs the line to ask for 1.5+ runs an over MORE than the side is scoring now — otherwise the market is right and set batters will get there.
+      // B) SHORT WINDOW: with 2 overs or less left, one boundary decides it (VID 12 ov lost by 1–2 runs, SL 25 ov by 5). NO needs the line 6+ runs above the score at the current rate.
+      if (/^(ALL-IN OK|GOOD BET) NO/.test(j.call) && st.balls >= 12 && e > st.balls) { const left = e - st.balls, cur = st.runs / st.balls * 6, req = (s.no - st.runs) / left * 6, proj = st.runs + cur * left / 6;
+        if (req - cur < 1.5) { j.call = `skip (set batters: line needs ${req.toFixed(1)}/ov, they score ${cur.toFixed(1)}/ov — NO needs 1.5+ more)`; j.level = 'none'; }
+        else if (left <= 12 && s.no - proj < 6) { j.call = `skip (only ${left} balls left: line is ${Math.round(s.no - proj)} above the current rate — one boundary decides it)`; j.level = 'none'; } }
       const cm = j.call.match(/^(ALL-IN OK|GOOD BET) (NO|YES)/);
       const sb = cm ? { tier: cm[1] === 'ALL-IN OK' ? 'all-in' : 'good', type: 'session', label: `${st.team} ${s.over} ov`, over: s.over, e, inn: st.inn, side: cm[2], line: cm[2] === 'NO' ? s.no : s.yes, fair: Math.round(j.median), p: +(cm[2] === 'NO' ? j.pNo : j.pYes).toFixed(2), state: `${st.runs}/${st.wkts} (${Math.floor(st.balls / 6)}.${st.balls % 6})`, pk: st.pk } : null;
       rows.push({ bet: sb, lvl: j.level, html: `<b>${s.over} ov</b> ${s.no}/${s.yes} ${s.status !== 'open' ? '<i>(' + s.status + ')</i>' : ''} · fair ${Math.round(j.median)}${j.fairAll != null && Math.round(j.fairAll) !== Math.round(j.median) ? ' (all seasons ' + Math.round(j.fairAll) + ')' : ''} · No ${pct(j.pNo)} Yes ${pct(j.pYes)} → <b>${j.call}</b>${j.evTxt || ''}${angTxt}`, key: 's' + s.over });
@@ -1557,6 +1564,8 @@ function crexMatchRows(docs, cps) {
     for (const r of rows) if (r.okey === 'm' && r.lvl === 'green' && !/LOCK NOW/.test(r.html)) { r.lvl = 'amber'; r.html = r.html.replace(/ALL-IN OK/g, 'GOOD BET (match odds: never all-in)'); if (r.bet) r.bet.tier = 'good'; }   // match winner / swing: value bets, not near-certain ones
     if (st.second) for (const r of rows) if (r.lvl === 'green') { r.lvl = 'amber'; r.html = r.html.replace(/ALL-IN OK/g, 'GOOD BET (no team data)'); if (r.bet) r.bet.tier = 'good'; }   // A-team: never all-in
     // ---- scoreboard: every ALL-IN OK call is recorded once and settled automatically ----
+    // ALL-IN ONLY (30 Dec review: GOOD BET calls won 11, lost 22): a GOOD BET is shown as a lean and is not a bet
+    for (const r of rows) if (r.lvl === 'amber' && !/LOCK NOW/.test(r.html)) { r.lvl = 'none'; r.html = r.html.replace(/GOOD BET( BACK)?/g, 'lean (not ALL-IN, no bet)'); r.bet = null; }
     for (const r of rows) if (r.bet) { const b = r.bet, k = [MID, b.type, b.label, b.side || '', b.tier || 'all-in'].join('|');  // one call per line per match (the first one)
       if (!bets.some(x => x.k === k)) { bets.push(Object.assign({ k, mid: MID, crex: store('crex_' + MID) || '', t: now, balls: st.balls, runs: st.runs, wkts: st.wkts, res: null }, b)); saveBets(); } }
     for (const b of bets) { if (b.mid !== MID || b.res) continue;
