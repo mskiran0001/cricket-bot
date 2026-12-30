@@ -953,6 +953,8 @@ function crexMatchRows(docs, cps) {
   $('cb_bets').onclick = () => { const cols = ['t', 'pk', 'tier', 'type', 'label', 'side', 'line', 'odds', 'fair', 'p', 'state', 'final', 'res'];
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
+  // one-time automatic export (requested by Claude for an analysis): saves the line log and the calls list to Downloads once, no click needed
+  { const REQ = 'exp-2026-12-30b'; if (GM_getValue('auto_exp') !== REQ) { GM_setValue('auto_exp', REQ); setTimeout(() => { try { $('cb_bets').onclick(); setTimeout(() => { try { $('cb_csv').onclick(); } catch (e) { } }, 1500); } catch (e) { } }, 20000); } }
   $('cb_dash').onclick = () => window.open(location.origin + location.pathname + '#cricketbot-dashboard', 'cricketbot_dash', 'width=560,height=900');
   $('cb_clr').onclick = () => { if (confirm('Clear the whole log?')) { log = []; saveLog(true); } };
 
