@@ -45,12 +45,24 @@ function eraRows(pk, last) { const L = T.P[pk], X = L.X, i = 6 + L.cps.indexOf(l
 // Same pitch -> old scores still count (0.6, lifted to today's scoring); changed pitch (Hyderabad: was slow, now 200+) -> last 3 years decide (old 0.2). Tested on 9 competitions: error 0.2280 (all history) -> 0.2213
 const _gt = {};
 function groundTrend(pk, last, pageText) { const L = T.P && T.P[pk]; if (!L || !L.X || !L.cps.includes(last)) return null; const E = eraRows(pk, last), vi = findVenue(E.X, pageText || ''); if (vi < 0) return null; const g = cityV(E.X.v[vi]), key = pk + '|' + last + '|' + g; if (_gt[key]) return _gt[key];
-  const cut = E.mx - 1095, avg = q => q.reduce((a, x) => a + x.raw, 0) / q.length, G = E.rows.filter(x => x.c === g), rec = G.filter(x => x.d > cut), old = G.filter(x => x.d <= cut), lr = E.rows.filter(x => x.d > cut), lo = E.rows.filter(x => x.d <= cut); if (!G.length) return null;
+  const yrs = [3, 4, 5].find(t => E.rows.filter(x => x.c === g && x.d > E.mx - t * 365.25).length >= 5) || 5, cut = E.mx - yrs * 365.25, avg = q => q.reduce((a, x) => a + x.raw, 0) / q.length, G = E.rows.filter(x => x.c === g), rec = G.filter(x => x.d > cut), old = G.filter(x => x.d <= cut), lr = E.rows.filter(x => x.d > cut), lo = E.rows.filter(x => x.d <= cut); if (!G.length) return null;
   const u = last === 50 ? 1.8 : 1, dN = rec.length ? avg(rec) - avg(lr) : null, dO = old.length ? avg(old) - avg(lo) : null, word = d => d >= 6 * u ? 'batting' : d <= -6 * u ? 'bowling' : 'average';
   const can = rec.length >= 5 && old.length >= 8, se = 30 * u * Math.sqrt(1 / Math.max(1, rec.length) + 1 / Math.max(1, old.length)), changed = can && Math.abs(dN - dO) > Math.max(10 * u, 0.8 * se), wOld = changed ? 0.2 : 0.6;
   const srt = lr.map(x => x.raw).sort((a, b) => a - b), big = srt.length ? Math.round(srt[Math.floor(srt.length * 0.7)] / 10) * 10 : 180, cnt = q => q.filter(x => x.raw >= big).length + '/' + q.length;
-  const now = rec.length >= 5 ? word(dN) : dO == null ? null : word(dO), txt = `${E.X.v[vi]}: <b>${changed ? `pitch has changed: ${word(dO)} before, now ${now === word(dO) ? 'more so / less so' : now}` : now ? now + ' ground' + (can ? (now === word(dO) ? ', same as before' : ', no clear change from before') : ' (few recent or old matches)') : '?'}</b> · ${big}+ in ${cnt(rec)} in the last 3 years (league ${cnt(lr)}), ${cnt(old)} before · newest: ${G.slice(-10).reverse().map(x => x.raw).join(', ')}`;
+  const now = rec.length >= 5 ? word(dN) : dO == null ? null : word(dO), txt = `${E.X.v[vi]}: <b>${changed ? `pitch has changed: ${word(dO)} before, now ${now === word(dO) ? (dN > dO ? 'higher scoring than it was' : 'lower scoring than it was') : now}` : now ? now + ' ground' + (can ? (now === word(dO) ? ', same as before' : ', no clear change from before') : ' (few recent or old matches)') : '?'}</b> · ${big}+ in ${cnt(rec)} in the last ${yrs} years (league ${cnt(lr)}), ${cnt(old)} before · newest: ${G.slice(-10).reverse().map(x => x.raw).join(', ')}`;
   return (_gt[key] = { cut, wOld, changed, now, txt }); }
+// THE PITCH RULE FOR EVERY INNINGS TOTAL (user, 31 Dec): how many runs above / below the league is this ground now?
+// last 3 years (4, then 5, when there are under 5 matches); if that differs clearly from the years before, only those years count; if not, the older years count too (60%).
+// Tested walk-forward, 13 T20 competitions + ODIs, first innings: calls rated 90%+ won 89.1% -> 91.2% (T20) and 90.5% -> 92.7% (ODI), and there were more of them. It fades out late in the innings (no use after 15 of 20 / 38 of 50 overs), where wickets in hand decide.
+const _gd = {};
+function groundDev(pk, ven) { const L = T.P && T.P[pk]; if (!L || !L.X || ven < 0) return null; const X = L.X, g = cityV(X.v[ven]), key = pk + '|' + g + '|' + X.r.length; if (_gd[key] !== undefined) return _gd[key];
+  const LAST = L.cps[L.cps.length - 1], i = 5 + L.cps.length, u = LAST === 50 ? 1.8 : LAST === 10 ? 0.6 : 1, F = X.r.filter(r => r[4] === 1 && r[i] != null && r[i] > LAST * 3).map(r => ({ d: r[0], s: r[i], g: cityV(X.v[r[3]]) })), mx = F.reduce((m, x) => Math.max(m, x.d), 0), G = F.filter(x => x.g === g), mean = q => q.reduce((a, x) => a + x.s, 0) / q.length;
+  if (F.length < 100 || !G.length) return (_gd[key] = null); let y = 1095; for (const t of [1095, 1461, 1826]) { y = t; if (G.filter(x => x.d > mx - t).length >= 5) break; }
+  const rec = G.filter(x => x.d > mx - y), old = G.filter(x => x.d <= mx - y), lr = F.filter(x => x.d > mx - y), lo = F.filter(x => x.d <= mx - y), a = rec.length && lr.length >= 15 ? mean(rec) - mean(lr) : null, b = old.length && lo.length >= 15 ? mean(old) - mean(lo) : null, sh = (v, n) => v * n / (n + 8);
+  if (a == null && b == null) return (_gd[key] = null);
+  const se = 30 * u * Math.sqrt(1 / Math.max(1, rec.length) + 1 / Math.max(1, old.length)), changed = rec.length >= 5 && old.length >= 8 && a != null && b != null && Math.abs(a - b) > Math.max(10 * u, 0.8 * se), w = old.length * 0.6;
+  const dev = changed || b == null ? sh(a, rec.length) : a == null ? sh(b, w) : sh((a * rec.length + b * w) / (rec.length + w), rec.length + w);
+  return (_gd[key] = { dev, changed, years: Math.round(y / 365), cut: mx - y, n: rec.length, old: old.length, LAST }); }
 function bigChecks(st, no, yes, last, pageText) { const L = T.P && T.P[st.pk]; if (!L || !L.X || !L.cps.includes(last)) return null; const E = eraRows(st.pk, last), F = E.rows; if (F.length < 80) return null;
   const a = findTeam(E.X, st.team), b = findTeam(E.X, st.opp, st.opp), vi = findVenue(E.X, pageText || ''), g = vi >= 0 ? cityV(E.X.v[vi]) : null; if (a < 0 || b < 0) return null;
   const A = F.filter(x => x.a === a), B = F.filter(x => x.b === b), S = [['batting side at this ground', g ? A.filter(x => x.c === g) : [], 1.5], ['bowling side concedes', B, 1], ['head-to-head', A.filter(x => x.b === b), 1], ['this ground, all teams', g ? F.filter(x => x.c === g) : [], 1.5], ['batting side, last 10', A.slice(-10), 1.5], ['bowling side concedes, last 10', B.slice(-10), 1.5], ['league, last 3 years', F.filter(x => x.d > E.mx - 1095), 2]];
@@ -444,7 +456,8 @@ function angleCheck(st, line, c, pageText) {
   if (bat >= 0) D.push(['team', i => i.t === bat]);
   if (opp >= 0) D.push(['vs ' + X.t[opp], i => i.o === opp]);
   if (opp >= 0) { const SS = strongSides(st.pk), oppStrong = SS.has(norm(X.t[opp])); if (SS.size) D.push([oppStrong ? 'vs strong sides' : 'vs weaker sides', i => SS.has(norm(X.t[i.o])) === oppStrong]); }
-  if (ven >= 0) D.push(['venue', i => i.v === ven]);
+  const GDv = groundDev(st.pk, ven);
+  if (ven >= 0) D.push(['venue', GDv && GDv.changed ? i => i.v === ven && i.d > GDv.cut : i => i.v === ven]);   // pitch has changed: only the recent years at this ground vote
   D.push([st.inn === 2 ? '2nd inns' : '1st inns', i => i.inn === st.inn]);
   if (toss !== null) D.push([TOSSN[toss], i => i.toss === toss]);
   // match context: in a chase, past chases of a SIMILAR TARGET (a 195 target means a batting pitch / a team that bats deep: the chase scores differently from a 150 chase)
@@ -470,10 +483,11 @@ function angleCheck(st, line, c, pageText) {
   const finB = (rows, band) => { const pr = rows.filter(i => i.b >= 0 && i.b <= band && i.sc != null); return pr.length >= 15 ? pr.map(i => i.sc).sort((x, y) => x - y) : null; };
   let fs = null; for (let band = 0; band < 3 && !fs; band++) for (const w of wins) { fs = finB(w, band); if (fs) break; }
   const fin = rows => { for (let band = 0; band < 3; band++) { const f = finB(rows, band); if (f) return f; } return null; };
-  const fairPos = fs ? fs[Math.floor(fs.length / 2)] : null;
+  let pitchAdj = 0; if (fs && st.inn === 1 && GDv) { const ramp = Math.max(0, Math.min(1, (GDv.LAST * 0.75 - now) / (GDv.LAST * 0.45))); pitchAdj = GDv.dev * ramp * (c - now) / GDv.LAST; fs = fs.map(x => x + pitchAdj); }
+  const fairPos = fs ? Math.round(fs[Math.floor(fs.length / 2)]) : null;
   const fa = fin(items) || fin(allItems), fairAll = fa ? fa[Math.floor(fa.length / 2)] : null;
   const pNoPos = fs ? fs.filter(x => x < lineNo).length / fs.length : null, pYesPos = fs ? fs.filter(x => x >= lineYes).length / fs.length : null;
-  return { fairPos, fairAll, pNoPos, pYesPos, fairN: fs ? fs.length : 0, pos: `${st.runs}/${st.wkts} at ${now.toFixed(1)} (±${Math.round(tol0)} runs, ±1 wkt)`, out, used: used.length, noVotes, yesVotes, team: bat >= 0 ? X.t[bat] : '?', opp: opp >= 0 ? X.t[opp] : '?', venue: ven >= 0 ? X.v[ven] : '?', toss };
+  return { fairPos, fairAll, pitchAdj, GD: GDv, pNoPos, pYesPos, fairN: fs ? fs.length : 0, pos: `${st.runs}/${st.wkts} at ${now.toFixed(1)} (±${Math.round(tol0)} runs, ±1 wkt)`, out, used: used.length, noVotes, yesVotes, team: bat >= 0 ? X.t[bat] : '?', opp: opp >= 0 ? X.t[opp] : '?', venue: ven >= 0 ? X.v[ven] : '?', toss };
 }
 
 
@@ -1104,7 +1118,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.50', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.51', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1472,7 +1486,7 @@ function crexMatchRows(docs, cps) {
             if (batGround) { const h12 = scoreHist.filter(x => x.balls <= st.balls - 12 && x.balls >= st.balls - 18).pop(), r12 = h12 ? st.runs - h12.runs : 0, burst = r12 >= (isOD ? 14 : 20);
               if (!burst) { j.call = `WAIT: ${VP && VP.batting ? 'batting ground (' + VP.txt + ')' : 'batting pitch'} — take NO only after 2–3 boundaries in a row, when the line jumps (now ${s.no})` + (j.chaseTxt ? ' · ' + j.chaseTxt : ''); j.level = 'none'; }
               else j.call += ' · after a boundary burst (' + r12 + ' in 2 overs)'; } }
-          angTxt = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${A.team} vs ${A.opp} · ${A.venue === '?' ? 'venue ?' : A.venue}${A.toss === null ? '' : ' · toss ' + ['won, bat', 'won, field', 'lost'][A.toss]}<br>past innings from ${A.pos} · ${A.out.length} combinations checked, ${A.out.filter(o => o.under === null).length} never happened from here:<br>` +
+          angTxt = `<div style="color:#aaa;font-size:11px;margin:2px 0 0 8px">${A.team} vs ${A.opp} · ${A.venue === '?' ? 'venue ?' : A.venue}${A.toss === null ? '' : ' · toss ' + ['won, bat', 'won, field', 'lost'][A.toss]}${A.GD ? `<br><b>pitch rule: ${A.GD.changed ? 'ground has changed, only the last ' + A.GD.years + ' years count' : 'ground is the same as before, all years count'} (${A.GD.n} recent, ${A.GD.old} older matches) → ${Math.abs(A.pitchAdj) < 0.5 ? 'no change to this line' : (A.pitchAdj > 0 ? '+' : 'minus ') + Math.abs(A.pitchAdj).toFixed(1) + ' runs on this line'}</b>` : ''}<br>past innings from ${A.pos} · ${A.out.length} combinations checked, ${A.out.filter(o => o.under === null).length} never happened from here:<br>` +
             A.out.filter(o => o.under !== null).sort((x, y) => y.name.split('+').length - x.name.split('+').length || y.n - x.n).map(o => o.under === null ? `${o.name}: never at this position` : (o.small ? '(small, not counted) ' : '') + `${o.name}: reached ${s.yes} ${o.over}/${o.n} · under ${s.no} ${o.uN}/${o.n} · last: ${o.recent.join(', ')}`).join('<br>') + '</div>';
         }
       }
