@@ -1395,7 +1395,7 @@ function crexMatchRows(docs, cps) {
         else if (side && PA.used >= 4 && agree >= 0.7 * PA.used && recOkP) { j.call = 'GOOD BET ' + side + ' ' + (side === 'YES' ? p.yes : p.no) + ' (not all-in: ' + agree + '/' + PA.used + ' checks)'; j.level = 'amber'; pb = { tier: 'good', type: 'player', label: p.name + ' runs', name: p.name, inn: st.inn, side, line: side === 'YES' ? p.yes : p.no, pk: st.pk }; }
         else if (side) { j.call = 'skip (' + agree + '/' + PA.used + ' checks ' + side + ')'; j.level = 'none'; }
         // his FULL history too (every innings in this format, all years), recent seasons weighted most — the right player found by matching his CREX scores (BKG vs PHKD Mendis)
-        let fullH = null; { const Bl = T.B && T.B[st.pk]; if (Bl) { const cand = Bl.p.map((nm, i) => [nm, i]).filter(([nm]) => nm.toLowerCase().split(' ').pop() === sur);
+        let fullH = null; { const Bl = !testM && T.B && T.B[st.pk]; if (Bl) { const cand = Bl.p.map((nm, i) => [nm, i]).filter(([nm]) => nm.toLowerCase().split(' ').pop() === sur);
             const recentRuns = past.slice(0, 10).map(x => x.runs); let best = null, bs = 0, second = 0;
             for (const [nm, i] of cand) { const rs = Bl.r.filter(r => r[1] === i).sort((a, b) => b[0] - a[0]).slice(0, 15).map(r => r[6]); const sc = recentRuns.filter(x => rs.includes(x)).length; if (sc > bs) { second = bs; bs = sc; best = i; } else if (sc > second) second = sc; }
             if (best == null && cand.length === 1) best = cand[0][1];
