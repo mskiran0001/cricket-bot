@@ -716,6 +716,31 @@ function crexMatchRows(docs, cps) {
     }
     return docs;
   }
+  // ===== BOWLERS (user, 31 Dec): who are the bowling side's main bowlers this season, and is one of them missing today? A warning only: the % is not changed (no old bowler data to test it on) =====
+  // CREX match info lists the playing XI (tp) and everyone left out (tb) after the toss, plus both sides' last 5 matches (t1f / t2f); each of those gives its bowling figures from the overs feed (5 small reads, kept)
+  const BW = {}, crexKey = u => String(u || '').split('?')[0].split('#')[0].replace(/\/(match-[a-z]+|scorecard|live|info|commentary)\/?$/, '').split('-').pop();
+  const pfKeys = x => String(x || '').split(/[/-]/).map(y => y.split('.')[0]).filter(Boolean);
+  const formMatches = f => String(f || '').split('|').map(x => x.split('&')).map(x => ({ key: x[2], ser: x[3], a: x[4], b: x[5] })).filter(x => x.key && x.a && x.b);
+  async function matchBowl(key) {
+    let C = {}; try { C = JSON.parse(GM_getValue('bwlog') || '{}'); } catch (e) { } if (C[key]) return C[key];
+    const seen = new Map(); let last = null, inn2 = false;
+    for (let p = 0; p < 20; p++) { const j = await gpost(FEED, JSON.stringify({ matchKey: key, lastDocId: last, filters: Object.assign({}, FILT, { overs: true }), lang: 'en' })); if (!j) return null; const arr = bigArray(j) || [], fresh = arr.filter(d => d && d.id && !seen.has(d.type + d.id)); if (!fresh.length) break; fresh.forEach(d => seen.set(d.type + d.id, d)); const nx = Math.min(...arr.map(d => +d.id).filter(Boolean)); if (!nx || nx === last) break; last = nx; }
+    const best = {}; for (const d of seen.values()) { if (d.type !== 'o' || !d.bowler || !d.bf) continue; const m = String(d.bd || '').match(/^(\d+)-(\d+)\((\d+)(?:\.(\d))?\)/); if (!m) continue; const b = +m[3] * 6 + +(m[4] || 0), k = d.inning + '|' + d.bf; if (!best[k] || b > best[k][5]) best[k] = [d.bowl_tfkey, d.bf, d.bowler, +m[1], +m[2], b]; if (d.inning === 1) inn2 = true; }
+    const out = Object.values(best); if (!out.length) return null;
+    if (inn2) { try { C = JSON.parse(GM_getValue('bwlog') || '{}'); } catch (e) { C = {}; } C[key] = out; const ks = Object.keys(C); if (ks.length > 200) ks.slice(0, ks.length - 200).forEach(k => delete C[k]); GM_setValue('bwlog', JSON.stringify(C)); }
+    return out;
+  }
+  async function loadBowl(url) {
+    const key = crexKey(url); if (!key) return null; const w = BW[key] || (BW[key] = { at: 0, busy: 0, xi: null, teams: null, hist: null }); if (w.busy || Date.now() - w.at < (w.xi && w.hist ? 30 * 60e3 : 60e3)) return w; w.busy = 1; w.at = Date.now();
+    try { const j = await (await fetch('https://api.goscorer.com/api/v3/getIV4?key=' + encodeURIComponent(key))).json(); if (!j || !j.t) return w; w.teams = String(j.t).split('-'); const xi = pfKeys(j.tp); w.xi = xi.length >= 20 ? new Set(xi) : null; w.out = new Set(pfKeys(j.tb));
+      if (!w.hist) { const H = {}; for (const [i, f] of [[0, j.t1f], [1, j.t2f]]) { let L = formMatches(f).filter(x => x.key !== key); const same = L.filter(x => x.ser === j.s); if (same.length >= 2) L = same; H[w.teams[i]] = []; for (const m of L.slice(-5).reverse()) { const b = await matchBowl(m.key); if (b) H[w.teams[i]].push(b.filter(x => x[0] === w.teams[i])); } } if (Object.values(H).some(x => x.length)) w.hist = H; }
+    } catch (e) { w.err = 1; } finally { w.busy = 0; }
+    return w;
+  }
+  function teamKeys(html) { const o = {}, t = String(html || '').replace(/&q;|&quot;/g, '"').replace(/&s;/g, "'").replace(/&a;/g, '&'); for (const m of t.matchAll(/"team[12]":\{"name":"([^"]+)","fkey":"([^"]+)"/g)) o[m[2]] = m[1]; for (const m of t.matchAll(/"team[12]":\{"fkey":"([^"]+)","name":"([^"]+)"/g)) o[m[1]] = m[2]; return o; }
+  // main bowlers: bowled in at least half of these matches and nearly their full overs; best first (wickets, then runs an over)
+  function mainBowlers(w, tf, maxOv) { const M = (w.hist && w.hist[tf]) || [], P = {}; M.forEach(m => m.forEach(([, k, n, wk, rn, b]) => { const x = P[k] || (P[k] = { k, n, g: 0, wk: 0, rn: 0, b: 0, figs: [] }); x.g++; x.wk += wk; x.rn += rn; x.b += b; x.figs.push(wk + '-' + rn + (b < maxOv * 6 ? ` (${Math.floor(b / 6)}${b % 6 ? '.' + b % 6 : ''})` : '')); }));
+    return { n: M.length, list: Object.values(P).filter(x => x.g >= Math.max(1, Math.ceil(M.length / 2)) && x.b / x.g >= maxOv * 6 * 0.6).sort((a, b) => b.wk / b.g - a.wk / a.g || a.rn / a.b - b.rn / b.b).slice(0, 6).map(x => Object.assign(x, { missing: !!w.xi && !w.xi.has(x.k) })) }; }
   // live bowling figures and power surge from the ball-by-ball feed (one small read every 40 s, only from the 12th over of a first innings)
   const LF = { key: '', m: new Map(), at: 0, busy: 0 };
   async function liveFeed(url, inn) { const key = String(url || '').split('?')[0].split('#')[0].replace(/\/(match-scorecard|scorecard|live|info|match-info|commentary)\/?$/, '').split('-').pop(); if (!key || LF.busy || (LF.key === key && Date.now() - LF.at < 40e3)) return; LF.busy = 1; if (LF.key !== key) { LF.key = key; LF.m = new Map(); } LF.at = Date.now();
@@ -1055,7 +1080,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.48', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.49', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1458,6 +1483,14 @@ function crexMatchRows(docs, cps) {
       addLog([now, MID, st.inn, st.balls, st.runs, st.wkts, st.target, 'session', s.over, s.no, s.noRate, s.yes, s.yesRate, s.status, Math.round(j.median), j.pNo.toFixed(2), j.pYes.toFixed(2), j.call]);
     }
     try { userRules(); } catch (e) { console.log('user rules', e); }
+    try { bowlerRow(); } catch (e) { console.log('bowlers', e); }
+    function bowlerRow() {
+      if (st.test || !store('crex_' + MID)) return; const key = crexKey(store('crex_' + MID)); loadBowl(store('crex_' + MID)).catch(() => { }); const w = BW[key]; if (!w || !w.hist || !w.teams) return;
+      const F = teamKeys(crexHtml), tf = w.teams.find(k => F[k] && (abbrMatch(st.opp, F[k]) || norm(F[k]) === norm(st.opp))) || (() => { const b = w.teams.filter(k => F[k] && (abbrMatch(st.team, F[k]) || norm(F[k]) === norm(st.team))); return b.length === 1 ? w.teams.find(k => k !== b[0]) : null; })(); if (!tf) return;
+      const B = mainBowlers(w, tf, isOD ? 10 : 4), miss = B.list.slice(0, 3).filter(x => x.missing), small = B.list.slice(3).filter(x => x.missing); if (!B.list.length) return; const f = x => `${x.n} ${x.figs.join(', ')}`;
+      rows.push({ lvl: 'none', bet: null, key: 'uB', html: `<b>BOWLERS</b> ${st.opp}: ${miss.length ? `<b style="color:#f96">⚠ NOT PLAYING: ${miss.map(f).join(' · ')} → be careful with NO</b>` : w.xi ? 'best three are playing' + (small.length ? ` (${small.map(x => x.n).join(', ')} left out, not one of the best three)` : '') : 'playing XI not out yet'}${DSTY}last ${B.n} matches, newest first (wickets-runs, 4 overs unless shown)<br>`.replace('4 overs', isOD ? '10 overs' : '4 overs') + `${B.list.map(x => (x.missing ? '❌ ' : '') + f(x)).join('<br>')}<br>warning only: it does not change the %</div>` });
+      if (miss.length) for (const r of rows) if (/^(uE|s\d+)$/.test(r.key || '') && /<b>[^<]*(?:ALL-IN OK|GOOD BET)[^<]*\bNO \d/.test(r.html)) { r.html = r.html.replace(/<\/b>/, ` <span style="color:#f96">⚠ ${miss[0].n} not bowling today</span></b>`); if (r.bet) r.bet.miss = miss.map(x => x.n).join(', '); }
+    }
     function liveInfo() { if (!isOD) liveFeed(store('crex_' + MID), st.inn).catch(() => { }); return feedInfo(st.inn, isOD ? 10 : 4, /^(BBL|WBBL)$/.test(st.pk)); }
     function userRules() {
       if (st.test || st.second || st.own || !st.pk || !T.P[st.pk] || st.wkts >= 10) return; const last = isOD ? 50 : 20, s = v.sessions.find(x => +x.over === last && !(x.inns && x.inns !== st.inn) && !(x.team && !isBat(x.team))); if (!s || s.status !== 'open') return;
