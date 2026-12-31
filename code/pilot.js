@@ -27,7 +27,7 @@
     const txt = (document.body && document.body.innerText) || '', here = midOf(location.href), c = claims();
     if (here) {   // on a match page: keep the claim; move on when the match is over and nobody is using this tab
       c[here] = { tab: TAB, t: Date.now() }; putClaims(c);
-      const over = /please select a game/i.test(txt) || /\b(won by \d+ (runs?|wickets?)|match (tied|abandoned)|no result)\b/i.test(txt.slice(0, 4000)) || !/Fancy|Bookmaker|Match Odds|Premium Cricket/.test(txt);
+      const over = /\b(won by \d+ (runs?|wickets?)|match (tied|abandoned)|no result)\b/i.test(txt.slice(0, 4000)) || !/Fancy|Bookmaker|Match Odds|Premium Cricket/.test(txt);
       const stx = (document.getElementById('cb_st') || {}).textContent || '';
       if (/no match \(or paste/.test(stx)) { const since = +sessionStorage.getItem('ap_nocrex') || Date.now(); sessionStorage.setItem('ap_nocrex', String(since));
         if (Date.now() - since > 240e3 && idle()) { const k = skips(); k[here] = Date.now(); GM_setValue('ap_skip', JSON.stringify(k)); delete c[here]; putClaims(c); sessionStorage.removeItem('ap_nocrex'); location.href = GM_getValue('ap_list') || location.origin + '/'; return; } }
