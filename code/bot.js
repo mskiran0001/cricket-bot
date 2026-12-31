@@ -975,12 +975,32 @@ function crexMatchRows(docs, cps) {
   // so every call ends up on both devices as long as each is opened at least once every 12 h of the other's last change
   const DEVID = GM_getValue('dev_id') || (() => { const d = Math.random().toString(36).slice(2, 10); GM_setValue('dev_id', d); return d; })();
   const SYNC = 'https://ntfy.sh/' + (GM_getValue('sync_topic') || '');
+  // ODDS RECORD (user, 31 Dec: "in mobile also it should record"): match odds + the innings-total line of every match, kept on the device that watched it and passed to the other one, so the laptop's exported file holds both
+  // each match has its own store, so two tabs watching two matches never overwrite each other
+  const odIdx = () => { try { return JSON.parse(GM_getValue('odidx') || '[]'); } catch (e) { return []; } }, odOne = k => { try { return JSON.parse(GM_getValue('odm_' + k) || 'null'); } catch (e) { return null; } };
+  const odGet = () => { const O = {}; for (const k of odIdx()) { const m = odOne(k); if (m && m.r) O[k] = m; } return O; };
+  function odPut(k, m) { GM_setValue('odm_' + k, JSON.stringify(m)); const I = odIdx(); if (!I.includes(k)) { I.push(k); while (I.length > 40) GM_setValue('odm_' + I.shift(), ''); GM_setValue('odidx', JSON.stringify(I)); } }
+  // one row: [seconds, innings, balls, runs, wickets, price A, price B, line No, line Yes]
+  function odRec(mid, crex, A, B, row) { const k = mid + '|' + DEVID, m = odOne(k) || { mid, from: DEVID, a: A, b: B, r: [] }; if (m.a !== A) row = [...row.slice(0, 5), row[6], row[5], ...row.slice(7)]; const l = m.r[m.r.length - 1];
+    if (l) { const mv = Math.max(Math.abs(1 / row[5] - 1 / l[5]), Math.abs(1 / row[6] - 1 / l[6])), over = Math.floor(row[2] / 6) !== Math.floor(l[2] / 6); if (!(mv >= 0.015 || row[4] !== l[4] || row[1] !== l[1] || (over && (mv > 0 || row[7] !== l[7])))) return; }
+    m.r.push(row); m.t = row[0]; m.crex = crex || m.crex; if (m.r.length > 900) m.r = m.r.slice(-900); odPut(k, m); }
+  let wakeL = null, wakeBusy = 0; function keepAwake() { if (!/Mobi|Android|iPhone/i.test(navigator.userAgent) || !navigator.wakeLock || document.visibilityState !== 'visible' || wakeBusy || (wakeL && !wakeL.released)) return; wakeBusy = 1; navigator.wakeLock.request('screen').then(w => { wakeL = w; }).catch(() => { }).finally(() => { setTimeout(() => { wakeBusy = 0; }, 15000); }); }   // phone only: a locked screen stops the recording
+  let odSent = 0;
+  async function oddsSync(inp, ackT) { const O = odGet(), up = {};
+    for (const o of inp) { const d = o.od, k = d.mid + '|' + o.from, m = O[k] || (O[k] = { mid: d.mid, from: o.from, a: d.a, b: d.b, crex: d.crex, r: [] }), have = new Set(m.r.map(x => x[0])); let n = 0; for (const x of d.r || []) if (!have.has(x[0])) { m.r.push(x); have.add(x[0]); n++; } if (n) { m.r.sort((x, y) => x[0] - y[0]); m.t = m.r[m.r.length - 1][0]; odPut(k, m); up[o.from] = Math.max(up[o.from] || 0, m.t); } }
+    for (const f in up) await gx('POST', SYNC, JSON.stringify({ oack: f, upto: up[f], from: DEVID }));
+    // send new rows every 5 minutes; rows the other device never confirmed are sent again after 10 h (the channel forgets after 12 h)
+    if (ackT > (+GM_getValue('od_ack') || 0)) GM_setValue('od_ack', String(ackT));
+    if (Date.now() - odSent < 5 * 60e3) return; odSent = Date.now(); let from = +GM_getValue('od_sent') || 0; const ack = +GM_getValue('od_ack') || 0; if (from > ack && Date.now() - (+GM_getValue('od_sentat') || 0) > 10 * 3600e3) from = ack;
+    let mx = from, cnt = 0; for (const k in O) { const m = O[k]; if (m.from !== DEVID) continue; let q = m.r.filter(x => x[0] > from); while (q.length && cnt < 20) { const part = q.slice(0, 60); q = q.slice(60); await gx('POST', SYNC, JSON.stringify({ from: DEVID, od: { mid: m.mid, a: m.a, b: m.b, crex: m.crex, r: part } })); cnt++; mx = Math.max(mx, part[part.length - 1][0]); } }
+    if (cnt) { GM_setValue('od_sent', String(mx)); GM_setValue('od_sentat', String(Date.now())); } }
   async function syncBets() {
     if (!/ntfy\.sh\/cbsync-/.test(SYNC)) { GM_setValue('sync_err', 'off on this device'); return; }
     let local = []; try { local = JSON.parse(GM_getValue('bets') || '[]'); } catch (e) { return; }
     const r = await gx('GET', SYNC + '/json?poll=1&since=all');
     if (r.status !== 200) { GM_setValue('sync_err', 'sync server answered ' + r.status); return; }
-    let remote = [], needAt = 0; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) { const o = JSON.parse(m.message); if (o.need && o.from !== DEVID) needAt = Math.max(needAt, (m.time || 0) * 1000); remote = remote.concat(o.b || []); } } catch (e) { } }
+    let remote = [], needAt = 0, odIn = [], ackT = 0; for (const ln of (r.responseText || '').split('\n')) { try { const m = JSON.parse(ln); if (m.event === 'message' && m.message) { const o = JSON.parse(m.message); if (o.need && o.from !== DEVID) needAt = Math.max(needAt, (m.time || 0) * 1000); remote = remote.concat(o.b || []); if (o.od && o.from !== DEVID) odIn.push(o); if (o.oack === DEVID) ackT = Math.max(ackT, +o.upto || 0); } } catch (e) { } }
+    try { await oddsSync(odIn, ackT); } catch (e) { }
     // a new device (or one that lost its records) asks once; every other device then resends its full list
     if (!local.length && !remote.length && !GM_getValue('sync_asked')) { await gx('POST', SYNC, JSON.stringify({ need: 1, from: DEVID })); GM_setValue('sync_asked', String(Date.now())); }
     if (needAt > (+GM_getValue('sync_pub') || 0)) GM_setValue('sync_hash', '');
@@ -1101,7 +1121,9 @@ function crexMatchRows(docs, cps) {
   const saveLog = (force) => { if (!force && Date.now() - lastSave < 30000) return; lastSave = Date.now(); if (log.length > 100000) log = log.slice(-100000); store('log', log); $('cb_n').textContent = log.length + ' rows'; };
   $('cb_csv').onclick = () => {
     const hdr = 'time,market,inn,balls,runs,wkts,target,kind,name,no,noRate,yes,yesRate,status,fair_median,p_no,p_yes,call';
-    const blob = new Blob([hdr + '\n' + log.map(r => r.map(x => (x === undefined || x === null) ? '' : String(x).replace(/,/g, ';')).join(',')).join('\n')], { type: 'text/csv' });
+    // odds recorded on the other device (phone / other computer) go into the same file
+    const more = []; try { const O = odGet(); for (const k in O) { const m = O[k]; if (m.from === DEVID) continue; for (const x of m.r) { const h = [new Date(x[0] * 1000).toISOString(), m.mid, x[1], x[2], x[3], x[4], '']; more.push([...h, 'match', m.a, x[5], '', x[6], '', '', '', '', '', 'recorded on the other device (' + m.a + ' v ' + m.b + ')']); if (x[7]) more.push([...h, 'session', 'innings total', x[7], '', x[8], '', 'open', '', '', '', 'recorded on the other device']); } } } catch (e) { }
+    const blob = new Blob([hdr + '\n' + log.concat(more).map(r => r.map(x => (x === undefined || x === null) ? '' : String(x).replace(/,/g, ';')).join(',')).join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'cricket_bot_log_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
   };
   // move the bot's learning (odds moves + scoreboard) between computers: Save on one, Load on the other
@@ -1118,7 +1140,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.51', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.52', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1782,6 +1804,8 @@ function crexMatchRows(docs, cps) {
     // never both sides of one player or one session in the same match (O Davies NO 22 and YES 37, 15 Dec: both lost)
     for (const r of rows) if (r.bet && r.bet.side) { const o = bets.find(x => x.mid === MID && x.type === r.bet.type && x.label === r.bet.label && x.inn === r.bet.inn && x.side && x.side !== r.bet.side && !/^(early|risky|death|lock)$/.test(r.bet.tier || '') && !/^(early|risky|death|lock)$/.test(x.tier || '') && !voidBet(x));   // the user's NO-early then YES-after-a-wicket pair is meant to have both sides
       if (o) { r.bet = null; r.lvl = 'none'; r.html = r.html.replace(/TEST call \(paper, not a bet\)|ALL-IN OK/, `no new call (already ${o.side} ${o.line}); now leaning`); } }
+    try { if (v.odds && v.odds.length >= 2 && v.odds[0].back > 1 && v.odds[1].back > 1 && !matchInsane) { const lS = v.sessions.find(x => +x.over === (isOD ? 50 : 20) && x.status === 'open' && !(x.inns && x.inns !== st.inn) && !(x.team && !isBat(x.team))); odRec(MID, store('crex_' + MID), v.odds[0].team, v.odds[1].team, [Math.floor(Date.now() / 1000), st.inn, st.balls, st.runs, st.wkts, v.odds[0].back, v.odds[1].back, lS ? lS.no : 0, lS ? lS.yes : 0]); } } catch (e) { console.log('odds record', e); }
+    keepAwake();
     try { checkBets(); } catch (e) { console.log('bet check', e); for (const r of rows) if (r.bet && r.bet.tier !== 'risky') { r.bet = null; r.lvl = 'none'; r.html = `<b style="color:#f96">HOLD: the bet check itself failed, so no bet</b> · ` + r.html; } }
     function checkBets() {
       const todo = rows.filter(r => r.bet && r.bet.tier !== 'risky' && !/LOCK NOW/.test(r.html)); if (!todo.length) return; const url = store('crex_' + MID) || '', key = crexKey(url); secondScore(url).catch(() => { });
