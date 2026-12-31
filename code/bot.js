@@ -985,6 +985,8 @@ function crexMatchRows(docs, cps) {
   $('cb_bets').onclick = () => { const cols = ['t', 'pk', 'tier', 'type', 'label', 'side', 'line', 'odds', 'fair', 'p', 'state', 'final', 'res'];
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
+  // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
+  { const CODE_V = '11.40', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
