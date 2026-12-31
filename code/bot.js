@@ -6,12 +6,12 @@ function playerPool(pk, fmt, women, none) {
   if (T.P[pk]) { fmt = T.P[pk].fmt; women = /women|WBBL/i.test(pk); }   // the competition itself decides format and men / women
   const near = f => f === fmt || (fmt === 'T20' && f === 'Hundred') || (fmt === 'Hundred' && f === 'T20');
   const key = fmt + women + none + pk; if (POOLS[key]) return POOLS[key];
-  const by = new Map(), here = []; let mx = 0;
+  const by = new Map(), here = [], all = []; let mx = 0;
   if (!none) for (const k of Object.keys(T.B || {})) { if (!T.P[k] || !near(T.P[k].fmt) || /women|WBBL/i.test(k) !== women) continue; const B = T.B[k];
-    for (const r of B.r) { const n = B.p[r[1]], o = { d: r[0], r: r[6], o: !!r[7], k }; if (r[0] > mx) mx = r[0]; if (!by.has(n)) by.set(n, new Map()); by.get(n).set(r[0] + '|' + r[6], o); if (k === pk || !(T.B[pk])) here.push(o); } }
+    for (const r of B.r) { const n = B.p[r[1]], o = { d: r[0], r: r[6], o: !!r[7], k }; if (r[0] > mx) mx = r[0]; if (!by.has(n)) by.set(n, new Map()); by.get(n).set(r[0] + '|' + r[6], o); all.push(o); if (k === pk) here.push(o); } }
   const res = { mx, of: (n, p) => [...(by.get(n) || new Map()).values()].filter(x => /^[A-Z]{2,}/.test(n) || x.k === p).sort((a, b) => b.d - a.d),   // one-letter names can be two different men: this league only
     find: nm => { const w = nm.toLowerCase().trim().split(/\s+/), c = [...by.keys()].filter(x => { const y = x.toLowerCase().split(' '); return y[y.length - 1] === w[w.length - 1] && y[0].includes(w[0][0]); }); return c.length === 1 ? c[0] : null; },
-    base: (cur, line) => { let y = 0, n = 0; for (const x of here) { if (x.r >= line) { y++; n++; } else if (x.r >= cur && x.o) n++; } return { p: n >= 30 ? y / n : 0.5, n }; } };
+    base: (cur, line) => { const go = L => { let y = 0, n = 0; for (const x of L) { if (x.r >= line) { y++; n++; } else if (x.r >= cur && x.o) n++; } return { p: n >= 30 ? y / n : 0.5, n }; }; const b = go(here); return b.n >= 100 ? b : go(all); } };   // a league with few stored innings uses every league of the format
   return POOLS[key] = res;
 }
 // club matches had been saved as internationals ("4th-t20-big-bash..."): take them out of T20I / ODI data (31 Dec)
@@ -988,7 +988,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.41', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.42', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
