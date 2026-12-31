@@ -1622,6 +1622,9 @@ function crexMatchRows(docs, cps) {
     // ALL-IN ONLY (30 Dec review: GOOD BET calls won 11, lost 22): a GOOD BET is shown as a lean and is not a bet
     // ...but they are still recorded as TEST calls (paper only), so we learn which of them beat Vegas; the TEST record is kept apart from ALL-IN
     for (const r of rows) if (r.lvl === 'amber' && !/LOCK NOW/.test(r.html)) { r.lvl = 'test'; r.html = r.html.replace(/GOOD BET( BACK)?/g, 'TEST call (paper, not a bet)'); if (r.bet) r.bet.tier = 'test'; }
+    // never both sides of one player or one session in the same match (O Davies NO 22 and YES 37, 15 Dec: both lost)
+    for (const r of rows) if (r.bet && r.bet.side) { const o = bets.find(x => x.mid === MID && x.type === r.bet.type && x.label === r.bet.label && x.inn === r.bet.inn && x.side && x.side !== r.bet.side && !voidBet(x));
+      if (o) { r.bet = null; r.lvl = 'none'; r.html = r.html.replace(/TEST call \(paper, not a bet\)|ALL-IN OK/, `no new call (already ${o.side} ${o.line}); now leaning`); } }
     for (const r of rows) if (r.bet) { const b = r.bet, k = [MID, b.type, b.label, b.side || '', b.tier || 'all-in'].join('|');  // one call per line per match (the first one)
       if (!bets.some(x => x.k === k)) { bets.push(Object.assign({ k, mid: MID, crex: store('crex_' + MID) || '', t: now, balls: st.balls, runs: st.runs, wkts: st.wkts, res: null }, b)); saveBets(); } }
     for (const b of bets) { if (b.mid !== MID || b.res) continue;
