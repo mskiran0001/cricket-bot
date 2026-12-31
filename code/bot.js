@@ -96,10 +96,14 @@ function voidBet(b) {
 }
 // ---- network guard (30 Dec): every request gets a timeout, and crex.com page reads share 4 slots with player pages first,
 // so a slow history download can never freeze player form or the PC/phone sync ----
-GM_xmlhttpRequest = (function (raw) { const q = [], slots = { n: 0 };
-  const run = () => { while (slots.n < 4 && q.length) { q.sort((a, b) => a.pr - b.pr); const it = q.shift(); slots.n++; let done = false; const fin = f => function () { if (done) return; done = true; slots.n--; setTimeout(run, 0); if (f) f.apply(this, arguments); };
-      raw(Object.assign({}, it.o, { timeout: it.o.timeout || 25000, onload: fin(it.o.onload), onerror: fin(it.o.onerror), ontimeout: fin(it.o.ontimeout || it.o.onerror), onabort: fin(it.o.onabort || it.o.onerror) })); } };
-  return o => { const u = String(o.url || ''); if (!/^https:\/\/crex\.com\//.test(u)) return raw(Object.assign({}, o, { timeout: o.timeout || 25000, ontimeout: o.ontimeout || o.onerror }));
+GM_xmlhttpRequest = (function (raw) { const q = [], slots = { n: 0 }, act = new Set();
+  // 31 Dec (Strikers v Stars: the score stood still 13-20 min, three times): a request that never answers used to keep its slot for ever; four of them stopped every CREX read.
+  // Now every request is given up after its own time limit + 3 s, whatever the browser does, and the live score page never waits in the queue.
+  const send = (o, end) => { let done = false; const lim = o.timeout || 25000, w = { at: Date.now(), lim }, fin = f => function () { if (done) return; done = true; act.delete(w); if (end) end(); if (f) f.apply(this, arguments); }; w.kill = fin(o.ontimeout || o.onerror); act.add(w); setTimeout(() => { if (!done) w.kill({ status: 0, guard: 1 }); }, lim + 3000);
+    try { raw(Object.assign({}, o, { timeout: lim, onload: fin(o.onload), onerror: fin(o.onerror), ontimeout: fin(o.ontimeout || o.onerror), onabort: fin(o.onabort || o.onerror) })); } catch (e) { fin(o.onerror)(e); } };
+  const sweep = () => { for (const w of [...act]) if (Date.now() - w.at > w.lim + 3000) w.kill({ status: 0, guard: 1 }); };
+  const run = () => { while (slots.n < 4 && q.length) { q.sort((a, b) => a.pr - b.pr); const it = q.shift(); slots.n++; send(it.o, () => { slots.n--; setTimeout(run, 0); }); } };
+  return o => { sweep(); const u = String(o.url || ''); if (!/^https:\/\/crex\.com\//.test(u) || o.live) return send(o);
     q.push({ o, pr: /\/player\//.test(u) ? 0 : /cricket-live-score/.test(u) ? 1 : 2 }); run(); }; })(GM_xmlhttpRequest);
 // ---- core logic (pure functions; testable in node) ----
 const PCT = T.pct;
@@ -767,6 +771,7 @@ function crexMatchRows(docs, cps) {
     M('score is live', c.age <= 45e3, `score is ${Math.round(c.age / 1000)} seconds old`);
     M('score confirmed by ball-by-ball', c.v2 && c.v2.ok && Date.now() - c.v2.ok < 45e3 ? c.v2.inn === st.inn && c.v2.wkts === st.wkts && Math.abs(c.v2.runs - st.runs) <= 7 : null, c.v2 && c.v2.ok ? `page ${st.runs}/${st.wkts}, ball-by-ball ${c.v2.runs}/${c.v2.wkts}` : 'waiting for the second score');
     if (!c.line) { if (b.type !== 'match') M('Vegas line open and sensible', false, 'the line is no longer on the page'); } else M('Vegas line open and sensible', c.line.status === 'open' && c.line.yes >= c.line.no && c.line.yes - c.line.no <= 8 && c.line.no > c.line.cur, c.line.status !== 'open' ? 'line is ' + c.line.status : `line ${c.line.no}/${c.line.yes} looks wrong`);
+    if (b.type === 'player') M("batter's own score is live", !st.fb, 'the page with his score is late');
     if (b.type === 'player') M('batter is at the crease', !!c.batter, `${b.name} is not batting now`);
     M('match history found', c.hist >= 80, `only ${c.hist} past innings`);
     K('ground', !!c.venue, 'ground not recognised');
@@ -1140,7 +1145,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.52', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.53', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1215,16 +1220,35 @@ function crexMatchRows(docs, cps) {
     if (cur0) { auto.find = ''; return; }   // nothing better found: keep the link that is set
     auto.find = `auto-find: teams ${names.slice(0, 2).join(' / ') || abbrs.join('/')}, ${nl} CREX live links checked, no match`;
   }
+  // SECOND SCORE SOURCE: CREX's small live feed, read with the browser's own fetch (does not need Tampermonkey). When the score page is late, stuck or served from an old copy, this score is used
+  const SV = { key: '', at: 0, busy: 0 }; let pageAt2 = 0, pageBusy = 0;
+  const scoreOf = t => { const m = String(t || '').match(/^(\d+)\/(\d+)\((\d+)(?:\.(\d))?/); return m ? { runs: +m[1], wkts: +m[2], balls: +m[3] * 6 + +(m[4] || 0) } : null; };
+  function liveState(j) { const a = scoreOf(j.j), b = scoreOf(j.k); if (!a) return null; if (b && (b.balls > 0 || b.runs > 0)) return Object.assign({ inn: 2, target: a.runs + 1 }, b); return a.balls > 0 || a.runs > 0 ? Object.assign({ inn: 1 }, a) : null; }   // j = first innings, k = second; the feed's team order is NOT the batting order (MLR v SYS, 22 Dec), so the sides come from the page
+  const ahead = (x, y) => x.inn > y.inn || (x.inn === y.inn && (x.balls > y.balls || (x.balls === y.balls && (x.runs > y.runs || x.wkts > y.wkts))));
+  async function pollLive() { const key = crexKey(store('crex_' + MID)); if (!key || (SV.busy && Date.now() - SV.busy < 9000) || Date.now() - SV.at < 6000) return; SV.busy = Date.now(); SV.at = Date.now();
+    try { const c = new AbortController(), tm = setTimeout(() => c.abort(), 7000); let j; try { j = await (await fetch('https://api.goscorer.com/api/v3/getSV3?key=' + encodeURIComponent(key), { signal: c.signal, cache: 'no-store' })).json(); } finally { clearTimeout(tm); }
+      const n = liveState(j), old = crexState; if (!n || crexKey(store('crex_' + MID)) !== key) return; SV.key = key; SV.last = n; SV.ok = Date.now();
+      if (!old || old.test || /-(?:test|four-day|first-class|unofficial-test)-/i.test(store('crex_' + MID) || '')) return;   // Tests have more than two innings: the page stays the only source
+      if (ahead(old, n)) return; const isNew = ahead(n, old), late = Date.now() - pageAt2 > 15000; if (!isNew) { scoreHist.push({ t: Date.now(), balls: old.balls, runs: old.runs, wkts: old.wkts }); if (scoreHist.length > 400) scoreHist.shift(); return; }
+      if (SV.seen !== n.inn + ':' + n.balls + ':' + n.runs + ':' + n.wkts) { SV.seen = n.inn + ':' + n.balls + ':' + n.runs + ':' + n.wkts; SV.first = Date.now(); if (!late) return; }   // give the page (it also names the batters) one more read first
+      if (!late && Date.now() - SV.first < 9000) return;
+      const st = Object.assign({}, old, { runs: n.runs, wkts: n.wkts, balls: n.balls, inn: n.inn, fb: 1 }); if (n.inn !== old.inn) { const full = Object.values(teamKeys(crexHtml)).find(x => abbrMatch(old.team, x) && norm(x) !== norm(old.opp)); Object.assign(st, { target: n.target, team: old.opp, opp: full || old.team, batters: [] }); }   // innings changed: the sides swap else if (n.wkts !== old.wkts) st.batters = [];
+      crexState = st; scoreHist.push({ t: Date.now(), balls: st.balls, runs: st.runs, wkts: st.wkts }); if (scoreHist.length > 400) scoreHist.shift();
+    } catch (e) { SV.err = String(e && e.message || e); } finally { SV.busy = 0; } }
+  const gxLive = url => new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url, live: 1, onload: x => res(x.responseText), onerror: rej, ontimeout: rej, timeout: 9000 }));
   async function pollCrex() {
+    pollLive().catch(() => { }); if (pageBusy && Date.now() - pageBusy < 14000) return; pageBusy = Date.now(); try { await pollPage(); } finally { pageBusy = 0; } }
+  async function pollPage() {
     autoCrex();
     let url = store('crex_' + MID); if (!url) return;
     url = url.split('#')[0].split('?')[0].replace(/\/(match-scorecard|scorecard|match-details|match-info|info|live|commentary|squads?|match-squads?)\/?$/i, '');
     try {
-      const html = await gx(url + (url.includes('?') ? '&' : '?') + '_=' + Date.now());
+      const html = await gxLive(url + (url.includes('?') ? '&' : '?') + '_=' + Date.now());
       const tt = (html.match(/<title>([^<]*)<\/title>/) || [])[1];
       if (!tt) return;
       const st = parseCrexTitle(tt.replace(/&amp;/g, '&').replace(/&#39;/g, "'"));
-      if (st) { crexState = st; crexHtml = html; scoreHist.push({ t: Date.now(), balls: st.balls, runs: st.runs, wkts: st.wkts }); if (scoreHist.length > 400) scoreHist.shift(); }
+      if (st) { crexHtml = html; if (crexState && crexState.fb && SV.last && ahead(SV.last, st) && Date.now() - SV.ok < 60e3) return;   // an old copy of the page never replaces a newer score
+        pageAt2 = Date.now(); crexState = st; scoreHist.push({ t: Date.now(), balls: st.balls, runs: st.runs, wkts: st.wkts }); if (scoreHist.length > 400) scoreHist.shift(); }
     } catch (e) { $('cb_st').textContent = 'CREX fetch failed'; }
   }
   // ---- CREX scorecard: who is yet to bat, and each bowler's overs (fetched every 45s) ----
