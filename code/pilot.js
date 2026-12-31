@@ -13,9 +13,13 @@
   const pill = t => { let b = document.getElementById('cb_ap'); if (!b) { b = document.createElement('div'); b.id = 'cb_ap'; b.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:2147483646;background:#122;color:#7cf;font:12px Arial;padding:4px 8px;border-radius:6px;opacity:.85'; (document.body || document.documentElement).appendChild(b); } b.textContent = 'Auto-pilot: ' + t; };
   const isCricketLink = a => { const h = a.getAttribute('href') || ''; if (!/fullMarket\//.test(h)) return false; const box = (a.closest('li,tr,div') || a); const t = (box.innerText || a.innerText || '') + ' ' + h;
     return /^#?\/?fullMarket\/4-/.test(h.replace(/^.*#/, '')) || /cricket|t20|odi|test|league|bash|trophy|cup| v /i.test(t); };
+  // the match's own row on a list page (the largest box around the link that holds no other match link)
+  const rowOf = a => { let p = a, best = a; while (p.parentElement) { p = p.parentElement; if (p.querySelectorAll('a[href*="fullMarket"]').length > 1) break; best = p; } return best; };
   const liveLinks = () => { const seen = new Set(), out = [];
-    for (const a of document.querySelectorAll('a[href*="fullMarket"]')) { if (!isCricketLink(a)) continue; const mid = midOf(a.getAttribute('href')); if (!mid || seen.has(mid)) continue; seen.add(mid); out.push({ mid, a }); }
-    return out; };
+    for (const a of document.querySelectorAll('a[href*="fullMarket"]')) { if (!isCricketLink(a)) continue; const mid = midOf(a.getAttribute('href')); if (!mid || seen.has(mid)) continue;
+      const row = (rowOf(a).innerText || '').replace(/\s+/g, ' '); if (!/in-?play/i.test(row) || /\(V\)|virtual/i.test(row)) continue;   // live matches only, never virtual cricket
+      const amt = +((row.match(/PTE\s*([\d,]+(?:\.\d+)?)/) || [])[1] || '0').replace(/,/g, ''); seen.add(mid); out.push({ mid, a, amt }); }
+    return out.sort((x, y) => y.amt - x.amt); };   // the biggest markets first (best data, real lines)
   const tick = () => {
     const txt = (document.body && document.body.innerText) || '', here = midOf(location.href), c = claims();
     if (here) {   // on a match page: keep the claim; move on when the match is over and nobody is using this tab
