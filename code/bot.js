@@ -1225,6 +1225,7 @@ function crexMatchRows(docs, cps) {
       const fmtL = /-(?:odi|one-day|list-a|youth-odi|50-over)-/i.test(link) || /\b(one[- ]?day|odi|list[- ]a|50[- ]over|vijay hazare|hazare)\b/i.test(ct) ? 'one-day'
         : /-(?:t20i?|t10|100b|t20-blast)-/i.test(link) || /\bt20/i.test(ct) ? 'T20' : (st.balls > 120 || v0over20() ? 'one-day' : null);
       st.fmtL = fmtL;
+      st.test = /-(?:test|four-day|first-class|unofficial-test)-/i.test(link) || /\b(Test|First[- ]Class|4[- ]Day|Sheffield Shield|Ranji|County Championship|Plunket|Quaid)\b/i.test(ct);   // multi-day match: players use Test/first-class form; sessions are not called
       st.lg = detectLeague(ct, st.women); st.pk = detectPhase(ct, st.women);
       if (st.pk && fmtL && T.P[st.pk] && ((T.P[st.pk].fmt === 'ODI') !== (fmtL === 'one-day'))) st.pk = null;   // a 50-over match never uses T20 history (and the reverse)
       if (fmtL === 'one-day') st.lg = null;
@@ -1351,6 +1352,7 @@ function crexMatchRows(docs, cps) {
       if (!checked && j.level !== 'none') { j.level = 'none'; j.call = 'skip (history check not run)'; }  // green only through the full check
       const hasSeason = seasonList().s.length >= 3 || !!(st.pk && T.P[st.pk] && T.P[st.pk].R && T.P[st.pk].R[1]);
       if (st.balls < 18 && !hasSeason && st.inn === 1) { j.call = 'skip (add season totals)'; j.level = 'none'; }
+      if (st.test && j.level !== 'none') { j.level = 'none'; j.call = 'skip (Test match: session lines are not called)'; }
       // LESSONS FROM THE LOST CALLS (52 settled calls, 30 Dec):
       // A) SET BATTERS: every ODI NO loss came with 1–2 wickets down while the side scored at the rate the line needed (IND 83/1, 127/1, SL 175/2).
       //    A session NO now needs the line to ask for 1.5+ runs an over MORE than the side is scoring now — otherwise the market is right and set batters will get there.
@@ -1370,13 +1372,15 @@ function crexMatchRows(docs, cps) {
       const sur = p.name.split(' ').slice(-1)[0].toLowerCase();
       const ini0 = p.name.trim()[0].toLowerCase(), live = st.batters.find(b => b.name.toLowerCase().endsWith(sur) && b.name.trim()[0].toLowerCase() === ini0) || st.batters.find(b => b.name.toLowerCase().endsWith(sur));
       const cur = live ? live.runs : 0;
-      const oneDayM = (st.pk && T.P[st.pk] && T.P[st.pk].fmt === 'ODI') || st.balls > 120;
+      const oneDayM = !st.test && ((st.pk && T.P[st.pk] && T.P[st.pk].fmt === 'ODI') || st.balls > 120), testM = !!st.test;
       const fk = (live && live.name || p.name).toLowerCase(); if (!(form[fk] && form[fk].form) && !formBusy[fk]) { formBusy[fk] = 1; getForm(p.name, live && live.name).finally(() => { delete formBusy[fk]; }); }
       if (!(form[fk] && form[fk].form) && (formBusy[fk] || !form[fk])) { rows.push({ lvl: 'none', html: `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes} · reading his CREX innings…`, key: 'p' + p.name }); continue; }
       const fRaw = (form[fk] && form[fk].form) || [];
       // FORM IS FORM: every recent innings counts, in any format. Other-format runs are converted (T20 runs x1.5 for a one-day line, one-day runs x0.67 for a T20 line); same-format innings count double.
-      const sameF = x => !x.fmt || (oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt));
-      const f = fRaw.filter(x => !/Class|Test|First|multi|4[- ]?day/i.test(x.fmt || '')).map(x => sameF(x) ? Object.assign({}, x, { same: true, orig: x.runs }) : Object.assign({}, x, { same: false, orig: x.runs, runs: Math.round(x.runs * (oneDayM ? 1.5 : 0.67)) }));
+      const isFC = x => /Class|Test|First|multi|4[- ]?day/i.test(x.fmt || '');
+      const sameF = x => !x.fmt || (testM ? isFC(x) : oneDayM ? /ODI|One Day|List A/i.test(x.fmt) : /T20|Hundred|T10/i.test(x.fmt));
+      // in a Test (Ben Stokes, ENG v SA): his Test / first-class innings are the same format; one-day and T20 innings still count as form, scaled to a Test innings
+      const f = fRaw.filter(x => testM || !isFC(x)).map(x => sameF(x) ? Object.assign({}, x, { same: true, orig: x.runs }) : Object.assign({}, x, { same: false, orig: x.runs, runs: Math.round(x.runs * (testM ? (/T20|Hundred|T10/i.test(x.fmt) ? 1.5 : 1.0) : oneDayM ? 1.5 : 0.67)) }));
       let txt = `<b>${p.name}</b> ${cur}* · line ${p.no}/${p.yes}`;
       let lvl = 'none', pb = null;
       if ((f && f.length) || (T.B && T.B[st.pk])) {
