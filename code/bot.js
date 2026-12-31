@@ -1199,7 +1199,7 @@ function crexMatchRows(docs, cps) {
   }
 
   const pct = x => Math.round(x * 100) + '%';
-  const color = l => l === 'green' ? '#1f6f2f' : l === 'amber' ? '#8a7300' : 'transparent';
+  const color = l => l === 'green' ? '#1f6f2f' : l === 'amber' ? '#8a7300' : l === 'test' ? '#1d3f63' : 'transparent';
 
   $('cb_out').onclick = e => { let el = e.target; while (el && el !== $('cb_out') && !(el.dataset && el.dataset.k)) el = el.parentNode; if (!el || !el.dataset || !el.dataset.k) return; const k = el.dataset.k; openRows.has(k) ? openRows.delete(k) : openRows.add(k); el.querySelectorAll('.cbd').forEach(d => d.style.display = openRows.has(k) ? 'block' : 'none'); };
   const v0over20 = () => /\b(2[5-9]|[3-5]\d) Over\b/i.test(bodyText().slice(0, 20000));
@@ -1586,7 +1586,8 @@ function crexMatchRows(docs, cps) {
     if (st.second) for (const r of rows) if (r.lvl === 'green') { r.lvl = 'amber'; r.html = r.html.replace(/ALL-IN OK/g, 'GOOD BET (no team data)'); if (r.bet) r.bet.tier = 'good'; }   // A-team: never all-in
     // ---- scoreboard: every ALL-IN OK call is recorded once and settled automatically ----
     // ALL-IN ONLY (30 Dec review: GOOD BET calls won 11, lost 22): a GOOD BET is shown as a lean and is not a bet
-    for (const r of rows) if (r.lvl === 'amber' && !/LOCK NOW/.test(r.html)) { r.lvl = 'none'; r.html = r.html.replace(/GOOD BET( BACK)?/g, 'lean (not ALL-IN, no bet)'); r.bet = null; }
+    // ...but they are still recorded as TEST calls (paper only), so we learn which of them beat Vegas; the TEST record is kept apart from ALL-IN
+    for (const r of rows) if (r.lvl === 'amber' && !/LOCK NOW/.test(r.html)) { r.lvl = 'test'; r.html = r.html.replace(/GOOD BET( BACK)?/g, 'TEST call (paper, not a bet)'); if (r.bet) r.bet.tier = 'test'; }
     for (const r of rows) if (r.bet) { const b = r.bet, k = [MID, b.type, b.label, b.side || '', b.tier || 'all-in'].join('|');  // one call per line per match (the first one)
       if (!bets.some(x => x.k === k)) { bets.push(Object.assign({ k, mid: MID, crex: store('crex_' + MID) || '', t: now, balls: st.balls, runs: st.runs, wkts: st.wkts, res: null }, b)); saveBets(); } }
     for (const b of bets) { if (b.mid !== MID || b.res) continue;
@@ -1603,7 +1604,7 @@ function crexMatchRows(docs, cps) {
         const wm = tt.match(/([A-Z][A-Za-z .'-]{2,40}?) won by/); if (!b.res && wm) { b.final = wm[1].trim() + ' won'; b.res = (abbrMatch(wm[1], b.team) || norm(b.team).includes(norm(wm[1]).split(' ')[0])) ? 'won' : 'lost'; } }
       if (b.res) saveBets(); }
     { const tl = t => { const x = bets.filter(b => !voidBet(b) && (b.tier || 'all-in') === t), d = x.filter(b => b.res === 'won' || b.res === 'lost'), w = d.filter(b => b.res === 'won').length; return `won ${w}, lost ${d.length - w}${x.length - d.length ? ', open ' + (x.length - d.length) : ''}`; };
-      $('cb_tally').innerHTML = bets.length ? `<b><span style="color:#5d5">ALL-IN</span>: ${tl('all-in')} · <span style="color:#dc3">GOOD BET</span>: ${tl('good')}</b>` : 'ALL-IN / GOOD BET calls: none yet'; }
+      $('cb_tally').innerHTML = bets.length ? `<b><span style="color:#5d5">ALL-IN</span>: ${tl('all-in')} · <span style="color:#dc3">GOOD BET (old)</span>: ${tl('good')} · <span style="color:#9cf">TEST (paper)</span>: ${tl('test')}</b>` : 'ALL-IN / TEST calls: none yet'; }
     { const sa = GM_getValue('sync_at'), se = GM_getValue('sync_err');
       $('cb_sync').textContent = 'sync PC + phone: ' + (se ? se : sa ? 'on, last ' + Math.round((Date.now() - sa) / 60e3) + ' min ago' : 'starting…'); }
     rows.sort((a, b) => (b.lvl === 'green') - (a.lvl === 'green') || (b.lvl === 'amber') - (a.lvl === 'amber'));
