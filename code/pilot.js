@@ -21,7 +21,7 @@
       if (!/ v | vs /i.test(' ' + (a.innerText || a.title || '') + ' ')) continue;   // the match link itself, not the competition link next to it
       if (skips()[mid] && Date.now() - skips()[mid] < 6 * 3600e3) continue;   // a match the bot could not follow (no CREX page)
       const row = (rowOf(a).innerText || '').replace(/\s+/g, ' '); if (!/in-?play/i.test(row) || /\(V\)|virtual/i.test(row)) continue;   // live matches only, never virtual cricket
-      const amt = +((row.match(/PTE\s*([\d,]+(?:\.\d+)?)/) || [])[1] || '0').replace(/,/g, ''); seen.add(mid); out.push({ mid, a, amt }); }
+      const amt = +((row.match(/\b[A-Z]{3}\s*([\d,]+(?:\.\d+)?)/) || [])[1] || '0').replace(/,/g, ''); seen.add(mid); out.push({ mid, a, amt }); }
     const big = out.filter(x => x.amt >= 5e6); return (big.length ? big : out).sort((x, y) => y.amt - x.amt); };   // real markets first; tiny ones only when nothing else is live   // the biggest markets first (best data, real lines)
   const tick = () => {
     const txt = (document.body && document.body.innerText) || '', here = midOf(location.href), c = claims();
