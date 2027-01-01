@@ -352,8 +352,11 @@ function abbrMatch(ab, name) { // "RAJ" ~ "Rajasthan", "ADS-W" ~ "Adelaide Strik
   let j = 0; for (const ch of n) if (ch === a[j]) j++;
   return j === a.length ? 1 + (norm(name).split(' ').map(w => w[0]).join('') === a ? 1 : 0) : 0;
 }
+// CREX short code -> the full name CREX itself gives for this match (MLR = Melbourne Renegades, never Melbourne Stars): filled in by the live page
+const FULLN = {};
 function findTeam(X, ab, full) {
-  let best = -1, bs = 0;
+  let best = -1, bs = 0; if (!full && FULLN[ab]) { const e = X.t.findIndex(t => t && norm(t) === norm(FULLN[ab])); if (e >= 0) return e; }
+  if (!full && ab) { const e = X.t.findIndex(t => t && norm(t) === norm(ab)); if (e >= 0) return e; }
   X.t.forEach((nm, i) => { if (!nm) return; let sc = 0;
     if (full) { const A = norm(full), B = norm(nm); sc = A === B ? 3 : (A.includes(B) || B.includes(A)) ? 2 : 0; }
     else sc = abbrMatch(ab, nm);
@@ -786,6 +789,7 @@ function crexMatchRows(docs, cps) {
     if (b.type === 'session' && b.side !== 'BOTH' && b.p != null && b.e != null && b.e - st.balls >= 30) M('line fits the overs left', b.p < 0.97, `${b.side} ${b.line} looks ${Math.round(b.p * 100)}% sure with ${Math.round((b.e - st.balls) / 6)} overs left, so the line was probably read wrongly`);
     if (b.type === 'player') M("batter's own score is live", !st.fb, 'the page with his score is late');
     if (b.type === 'player') M('batter is at the crease', !!c.batter, `${b.name} is not batting now`);
+    if (c.lag != null) M('score has caught up with the line', c.lag < 4, `the line moved ${c.lag} but the score is still the old one: wait for the ball to show`);
     M('match history found', c.hist >= 80, `only ${c.hist} past innings`);
     K('ground', !!c.venue, 'ground not recognised');
     K('history up to date', c.days <= 14, `last stored match is ${c.days} days old`);
@@ -1024,7 +1028,7 @@ function crexMatchRows(docs, cps) {
     if (needAt > (+GM_getValue('sync_pub') || 0)) GM_setValue('sync_hash', '');
     const M = new Map();
     const real = r => r === 'won' || r === 'lost';
-    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; if (b.res === 'missed') { b.res = null; b.final = null; } const o = M.get(k); if (!o || (!real(o.res) && real(b.res))) M.set(k, b); else if (!o.crex && b.crex) o.crex = b.crex; }
+    for (const b of remote.concat(local)) { const k = bkey(b); b.k = k; if (b.res === 'missed') { b.res = null; b.final = null; } const o = M.get(k); if (!o || (!real(o.res) && real(b.res))) M.set(k, b); else if (!o.crex && b.crex) o.crex = b.crex; { const q = M.get(k); if (o && q !== b && (b.more || []).length > (q.more || []).length) q.more = b.more; } }
     const merged = [...M.values()].sort((a, b) => (a.t || 0) - (b.t || 0)).slice(-1500);
     if (merged.length !== local.length || merged.filter(b => b.res).length !== local.filter(b => b.res).length) GM_setValue('bets', JSON.stringify(merged));
     // publish when something changed (or every 10 h so the other device always finds the full list)
@@ -1109,7 +1113,7 @@ function crexMatchRows(docs, cps) {
   box.innerHTML = `<div style="display:flex;gap:6px;align-items:center"><b>Cricket bot</b><span id="cb_st" style="flex:1;color:#9cf"></span><span id="cb_mini" style="display:none;color:#fc6;font-weight:bold;max-width:45vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"></span><button id="cb_min">_</button></div>
   <div id="cb_body"><input id="cb_crex" placeholder="Paste CREX match URL" style="width:100%;margin:4px 0;color:#000;background:#fff;border:1px solid #888"/>
   <input id="cb_season" placeholder="Season 1st-inn totals of batting team (e.g. 185,202,124,179)" style="display:none;width:100%;margin:0 0 4px"/>
-  <div id="cb_hub"></div><div id="cb_tally" style="margin:4px 0;padding:4px;border:1px solid #333;border-radius:4px"></div><div id="cb_sync" style="font-size:11px;color:#9cf;cursor:pointer;margin:-2px 0 4px"></div><div id="cb_out"></div>
+  <div id="cb_hub"></div><div id="cb_tally" style="margin:4px 0;padding:4px;border:1px solid #333;border-radius:4px"></div><div id="cb_sync" style="font-size:11px;color:#9cf;cursor:pointer;margin:-2px 0 4px"></div><div id="cb_calls" style="margin:4px 0;padding:4px;border:1px solid #2c5;border-radius:4px"></div><div id="cb_out"></div>
   <div style="margin-top:6px;display:flex;gap:6px"><button id="cb_dash">Dashboard</button><button id="cb_mute">Mute</button><button id="cb_csv">Export log CSV</button><button id="cb_bets">Export calls</button><button id="cb_clr">Clear log</button><button id="cb_sv">Save learning</button><button id="cb_ld">Load learning</button><span id="cb_n" style="color:#888"></span></div></div>`;
   document.body.appendChild(box);
   const $ = id => box.querySelector('#' + id);
@@ -1154,11 +1158,11 @@ function crexMatchRows(docs, cps) {
       const bb = JSON.parse(GM_getValue('bets') || '[]'), hb = new Set(bb.map(b => b.k)); (d.bets || []).forEach(b => { if (!hb.has(b.k)) bb.push(b); });
       GM_setValue('moves', JSON.stringify(mm.slice(-5000))); const sm = JSON.parse(GM_getValue('sessMoves') || '[]'); GM_setValue('sessMoves', JSON.stringify(sm.concat(d.sessMoves || []).slice(-5000))); GM_setValue('bets', JSON.stringify(bb.slice(-500))); alert('Loaded: ' + mm.length + ' odds moves, ' + bb.length + ' calls. Refresh the page.'); } catch (e) { alert('Not a bot learning file'); } }; rd.readAsText(f); };
     inp.click(); };
-  $('cb_bets').onclick = () => { const cols = ['t', 'pk', 'tier', 'type', 'label', 'side', 'line', 'odds', 'fair', 'p', 'state', 'final', 'res', 'chk'];
+  $('cb_bets').onclick = () => { const cols = ['t', 'pk', 'tier', 'type', 'label', 'side', 'line', 'odds', 'fair', 'p', 'state', 'final', 'res', 'chk', 'alsoAt']; bets.forEach(b => { if (b.more && b.more.length) b.alsoAt = b.more.map(m => m.line + ' at ' + m.s).join(' | '); });
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.56', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.57', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1187,16 +1191,16 @@ function crexMatchRows(docs, cps) {
   function chaseList(pk, c, target, st) {
     const ov = st ? st.balls / 6 : 0;
     const one = (L, name, pos) => { if (!L || !L.X || !L.cps.includes(c)) return []; const n = L.cps.length, i = L.cps.indexOf(c), out = [];
-      const pc = pos ? L.cps.filter(x => x <= ov && x < c).pop() : null, pi = pc != null ? L.cps.indexOf(pc) : -1;
       for (const r of L.X.r) { if (r[4] !== 2) continue; const tg = r[7 + 2 * n]; if (!(tg >= target - 15 && tg <= target + 15)) continue;
-        if (pi >= 0) { const sp = r[6 + pi], wp = r[6 + n + pi], runsAt = st.runs - (ov - pc) * (st.runs / Math.max(ov, 0.1)); if (sp == null || Math.abs(sp - runsAt) > 12 || Math.abs((wp || 0) - st.wkts) > 2) continue; }
+        // 1 Jan (38/0 after 3, "NO 93%"): before the 6th over there was no check of the score at all and every old chase counted. Now the chase must have been at about this score at this over
+        if (pos && ov >= 1) { const h = histAtL(L, r, ov); if (!h || Math.abs(h.s - st.runs) > Math.max(8, st.runs * 0.12) || Math.abs(h.w - st.wkts) > 2) continue; }
         let v = r[6 + i]; if (v == null) { for (let k = i - 1; k >= 0; k--) if (r[6 + k] != null) { v = r[6 + k]; break; } } if (v != null) out.push([r[0], v]); }
       return out; };
     const L0 = T.P[pk]; if (!L0) return null;
     const build = pos => { let rows = one(L0, pk, pos), src = pk;
       if (rows.length < 12) { for (const k of Object.keys(T.P)) if (k !== pk && T.P[k].fmt === L0.fmt && /women|WBBL/i.test(k) === /women|WBBL/i.test(pk)) rows = rows.concat(one(T.P[k], k, pos).map(x => [x[0] - 1e5, x[1]])); src = pk + ' + other leagues'; }
       rows.sort((a, b) => b[0] - a[0]); return { list: rows.map(x => x[1]), src, pos }; };
-    const P = st ? build(true) : null; return P && P.list.length >= 8 ? P : build(false);
+    const P = st && ov >= 1 ? build(true) : null; return P && P.list.length >= 8 ? P : build(false);
   }
   async function autoCrex() {
     const v = parseVegas(bodyText(), document.title); const names = v.odds.map(o => o.team).concat(v.teams || []).filter(Boolean);
@@ -1411,7 +1415,8 @@ function crexMatchRows(docs, cps) {
 
   $('cb_out').onclick = e => { let el = e.target; while (el && el !== $('cb_out') && !(el.dataset && el.dataset.k)) el = el.parentNode; if (!el || !el.dataset || !el.dataset.k) return; const k = el.dataset.k; openRows.has(k) ? openRows.delete(k) : openRows.add(k); el.querySelectorAll('.cbd').forEach(d => d.style.display = openRows.has(k) ? 'block' : 'none'); };
   const v0over20 = () => /\b(2[5-9]|[3-5]\d) Over\b/i.test(bodyText().slice(0, 20000));
-  const lastPl = {}, nameMem = {};
+  const SEEN = {}, ALIVE = {}, WHY = {};
+  const lastPl = {}, nameMem = {}, LAG = { sk: '', base: {}, now: {}, at: 0 };
   let matchInsane = false, lastSS = null, sessEv = null; const sessPrev = {}; let sessMoves = []; try { sessMoves = JSON.parse(store('sessMoves') || '[]'); } catch (e) { }
   function showHub() { let hub = {}; try { hub = JSON.parse(GM_getValue('hub') || '{}'); } catch (e) { }
     const other = Object.entries(hub).filter(([k, h]) => k !== MID && h.calls && h.calls.length && Date.now() - h.t < 90000);
@@ -1454,6 +1459,9 @@ function crexMatchRows(docs, cps) {
     const shift = momentumShift(st) + seasonShift(st);
     const ov = Math.floor(st.balls / 6) + '.' + (st.balls % 6);
     $('cb_st').textContent = `${st.second ? 'own-team CREX history ' + (T.P[st.aKey] ? T.P[st.aKey].X.r.length + ' innings' : 'loading…') + (aT.txt ? ' (' + aT.txt + ')' : '') : st.pk || st.lg || 'all-T20'}${st.pk && !(st.lg && T.P[st.pk].fmt === 'T20') ? ' (league tables)' : ''} · ${st.team} ${st.runs}/${st.wkts} (${ov})${st.target ? ' need ' + (st.target - st.runs) : ''}  shift ${shift.toFixed(1)}/ov · season ${seasonList().how || (st.pk && T.P[st.pk] && T.P[st.pk].R && T.P[st.pk].R[1] ? 'this season ' + T.P[st.pk].R[1][0] + ' inns, median ' + Math.round(T.P[st.pk].R[1][1]) + ' vs all-time ' + Math.round(T.P[st.pk].R[1][2]) : 'none') }${upd.txt ? ' · ' + upd.txt : ''}`;
+    { const tpN = crexHtml.replace(/&q;|&quot;/g, '"').replace(/&s;/g, "'").match(/"team1":\{"name":"([^"]+)"[^{}]*\},"team2":\{"name":"([^"]+)"/);
+      if (tpN) { const A = tpN[1], B = tpN[2], is = (c, n) => norm(c) === norm(n), put = (c, o) => { if (!c || FULLN[c]) return; const f = is(o, A) ? B : is(o, B) ? A : abbrMatch(c, A) && !abbrMatch(c, B) ? A : abbrMatch(c, B) && !abbrMatch(c, A) ? B : null; if (f) FULLN[c] = f; }; put(st.team, st.opp); put(st.opp, st.team); } }
+    const fullT = FULLN[st.team] || st.team, fullO = FULLN[st.opp] || st.opp;
     const rows = []; const now = new Date().toISOString();
     // ---- session line moves: after a wicket/boundary, how far did Vegas move each line vs how far the fair line really moved ----
     if (lastSS && lastSS.inn === st.inn && st.balls - lastSS.balls <= 2) { const dr = st.runs - lastSS.runs, ty = st.wkts > lastSS.wkts ? 'wicket' : dr >= 6 ? 'six' : dr >= 4 ? 'four' : null;
@@ -1574,17 +1582,33 @@ function crexMatchRows(docs, cps) {
       // ALL-IN must be solid, not lucky (NO 169 said 94% while NO 165 said 65% at the same score): 4 runs either way may not change it by more than 12 points, and the last-overs count may not disagree
       if (j.level === 'green' && Lp && Lp.cps.includes(cA)) { const sN = /^ALL-IN OK NO/.test(j.call), A2 = angleCheck(st, sN ? { no: s.no - 4, yes: s.yes } : { no: s.no, yes: s.yes + 4 }, cA, pageTxt), p1 = sN ? j.pNo : j.pYes, p2 = A2 && (sN ? A2.pNoPos : A2.pYesPos), LO = lastOvers(st, sN ? s.no : s.yes, +s.over, pageTxt), pL = LO ? (sN ? 1 - LO.p : LO.p) : null;
         if ((p2 != null && p1 - p2 > 0.12) || (pL != null && pL < 0.8)) { j.level = 'amber'; j.call = j.call.replace(/^ALL-IN OK/, 'GOOD BET') + (pL != null && pL < 0.8 ? ` · not all-in: last-overs count says ${Math.round(pL * 100)}%` : ` · not all-in: 4 runs change it to ${Math.round(p2 * 100)}%`); } }
+      // 1 Jan (Renegades 38/0 after 3, the bot said NO 93%): while a pair with at most one wicket down scores 10+ an over over the last two overs, no NO
+      if (/^(ALL-IN OK|GOOD BET) NO/.test(j.call)) { const h12 = scoreHist.filter(x => x.balls <= Math.max(0, st.balls - 12)).pop(), r2 = h12 ? st.runs - h12.runs : st.runs, b2 = Math.max(6, h12 ? st.balls - h12.balls : st.balls);
+        if (st.wkts <= 1 && st.balls >= 6 && r2 / b2 * 6 >= (isOD ? 8 : 10)) { j.call = `skip (they are hitting: ${r2} off the last ${b2} balls with ${st.wkts} down, no NO now)`; j.level = 'none'; } }
       const cm = j.call.match(/^(ALL-IN OK|GOOD BET) (NO|YES)/);
       const sb = cm ? { tier: cm[1] === 'ALL-IN OK' ? 'all-in' : 'good', type: 'session', label: `${st.team} ${s.over} ov`, over: s.over, e, inn: st.inn, side: cm[2], line: cm[2] === 'NO' ? s.no : s.yes, fair: Math.round(j.median), p: +(cm[2] === 'NO' ? j.pNo : j.pYes).toFixed(2), state: `${st.runs}/${st.wkts} (${Math.floor(st.balls / 6)}.${st.balls % 6})`, pk: st.pk } : null;
-      rows.push({ bet: sb, lvl: j.level, html: `<b>${s.over} ov</b> ${s.no}/${s.yes} ${s.status !== 'open' ? '<i>(' + s.status + ')</i>' : ''} · fair ${Math.round(j.median)}${j.fairAll != null && Math.round(j.fairAll) !== Math.round(j.median) ? ' (all seasons ' + Math.round(j.fairAll) + ')' : ''} · No ${pct(j.pNo)} Yes ${pct(j.pYes)} → <b>${j.call}</b>${j.evTxt || ''}${angTxt}`, key: 's' + s.over });
+      { const none = j.level === 'none', sd = j.pNo >= j.pYes ? 'NO' : 'YES', why = `bot's count from past matches: fair ${Math.round(j.median)}, NO ${pct(j.pNo)}, YES ${pct(j.pYes)}${none ? ' · why no bet: ' + j.call.replace(/^skip ?/, '') : ''}${(j.evTxt || '').replace(/<\/?b>/g, '').replace(/ → market (dropped|jumped) (\d+) too far → (YES|NO) side/, ' → line $1 $2 more than usual')}<br>`;
+        rows.push({ bet: sb, lvl: j.level, html: `<b>${s.over} ov</b> ${s.no}/${s.yes}${s.status !== 'open' ? ' <i>(' + s.status + ')</i>' : ''} → <b>${none ? 'no bet, leans ' + sd : j.call}</b>` + (angTxt.includes(DSTY) ? angTxt.replace(DSTY, DSTY + why) : DSTY + why + '</div>' + angTxt), key: 's' + s.over }); }
       addLog([now, MID, st.inn, st.balls, st.runs, st.wkts, st.target, 'session', s.over, s.no, s.noRate, s.yes, s.yesRate, s.status, Math.round(j.median), j.pNo.toFixed(2), j.pYes.toFixed(2), j.call]);
     }
     try { userRules(); } catch (e) { console.log('user rules', e); }
+    try { groundRow(); } catch (e) { console.log('ground lists', e); }
     try { bowlerRow(); } catch (e) { console.log('bowlers', e); }
+    // the two lists that come first for every line: the batting side at THIS ground, and what the bowling side gives away at THIS ground (highest first)
+    function groundRow() {
+      const L = st.pk && T.P[st.pk], X = L && L.X; if (!X || st.test || st.second || st.own || st.wkts >= 10) return;
+      if (!pageTxt) pageTxt = venueOf(crexHtml) + ' ' + crexHtml.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      const vi = findVenue(X, pageTxt), bi = findTeam(X, st.team), oi = findTeam(X, st.opp); if (vi < 0 || bi < 0) return; const gk = x => { const k = venKey(X.v[x]); return k || X.v[x]; }, g0 = gk(vi), last = isOD ? 50 : 20, out = [];
+      for (const s of v.sessions.filter(x => !(x.inns && x.inns !== st.inn) && !(x.team && !isBat(x.team)) && x.over * 6 > st.balls && L.cps.includes(+x.over) && (st.inn === 1 || +x.over !== last))) { const c = 6 + L.cps.indexOf(+s.over), w = c + L.cps.length;
+        const list = f => X.r.filter(r => r[4] === st.inn && r[c] != null && gk(r[3]) === g0 && f(r)).sort((a, b) => b[0] - a[0]).slice(0, 8).sort((a, b) => b[c] - a[c]), show = q => q.length ? q.map(r => r[c] >= s.yes ? `<b style="color:#8f8">${r[c]}</b>` : r[c]).join(', ') : 'none yet', cnt = q => q.length ? ` (${q.filter(r => r[c] >= s.yes).length} of ${q.length} made ${s.yes})` : '';
+        const A = list(r => r[1] === bi), B = list(r => r[2] === oi), G = list(r => r[1] !== bi && r[2] !== oi);
+        out.push(`<b>${s.over} overs, line ${s.no}/${s.yes}</b><br>${X.t[bi]} here: ${show(A)}${cnt(A)}<br>${oi >= 0 ? X.t[oi] : st.opp} gave away here: ${show(B)}${cnt(B)}<br>others here: ${show(G)}${cnt(G)}`); }
+      if (out.length) rows.push({ lvl: 'none', bet: null, key: 'uG', html: `<b>THIS GROUND</b>, highest first (last 8, ${st.inn === 1 ? 'batting first' : 'chasing'})<br>${out.slice(-1)[0]}${out.length > 1 ? DSTY + out.slice(0, -1).join('<br>') + '</div>' : ''}` });
+    }
     function bowlerRow() {
       if (st.test || !store('crex_' + MID)) return; const key = crexKey(store('crex_' + MID)); loadBowl(store('crex_' + MID)).catch(() => { }); const w = BW[key]; if (!w || !w.hist || !w.teams) return;
       const F = teamKeys(crexHtml), tf = w.teams.find(k => F[k] && (abbrMatch(st.opp, F[k]) || norm(F[k]) === norm(st.opp))) || (() => { const b = w.teams.filter(k => F[k] && (abbrMatch(st.team, F[k]) || norm(F[k]) === norm(st.team))); return b.length === 1 ? w.teams.find(k => k !== b[0]) : null; })(); if (!tf) return;
-      const B = mainBowlers(w, tf, isOD ? 10 : 4), miss = B.list.slice(0, 3).filter(x => x.missing), small = B.list.slice(3).filter(x => x.missing); if (!B.list.length) return; const f = x => `${x.n} ${x.figs.join(', ')}`;
+      const B = mainBowlers(w, tf, isOD ? 10 : 4), dear = x => x.b && x.rn / x.b * 6 > (isOD ? 6.2 : 9), miss = B.list.slice(0, 3).filter(x => x.missing && !dear(x)), small = B.list.slice(3).filter(x => x.missing); if (!B.list.length) return; const f = x => `${x.n} ${x.figs.join(', ')}`;
       rows.push({ lvl: 'none', bet: null, key: 'uB', html: `<b>BOWLERS</b> ${st.opp}: ${miss.length ? `<b style="color:#f96">⚠ NOT PLAYING: ${miss.map(f).join(' · ')} → be careful with NO</b>` : w.xi ? 'best three are playing' + (small.length ? ` (${small.map(x => x.n).join(', ')} left out, not one of the best three)` : '') : 'playing XI not out yet'}${DSTY}last ${B.n} matches, newest first (wickets-runs, 4 overs unless shown)<br>`.replace('4 overs', isOD ? '10 overs' : '4 overs') + `${B.list.map(x => (x.missing ? '❌ ' : '') + f(x)).join('<br>')}<br>warning only: it does not change the %</div>` });
       if (miss.length) for (const r of rows) if (/^(uE|s\d+)$/.test(r.key || '') && /<b>[^<]*(?:ALL-IN OK|GOOD BET)[^<]*\bNO \d/.test(r.html)) { r.html = r.html.replace(/<\/b>/, ` <span style="color:#f96">⚠ ${miss[0].n} not bowling today</span></b>`); if (r.bet) r.bet.miss = miss.map(x => x.n).join(', '); }
     }
@@ -1613,6 +1637,10 @@ function crexMatchRows(docs, cps) {
         if (lo != null) rows.push({ lvl: 'test', bet: mk('lock', 'BOTH', lo, null, { hi, label: `${st.team} ${last} ov lock` }), key: 'uL', html: `<b>LOCK CHANCE (paper)</b>: ${lo === s.yes ? `you have NO ${hi}, now YES ${lo}` : `you have YES ${lo}, now NO ${hi}`} → <b>${lo} to ${hi - 1} wins both</b>, anything else is about level with equal stakes` }); }
     }
     fullNames(v.players, st.batters, nameMem, MID);
+    { const sk = [st.inn, st.balls, st.runs, st.wkts].join(':'); if (LAG.sk !== sk) { LAG.sk = sk; LAG.base = {}; LAG.at = Date.now(); }
+      for (const x of v.sessions) if (x.status === 'open' && !(x.team && !isBat(x.team))) { const k = 's' + x.over; if (!(k in LAG.base)) LAG.base[k] = x.no; LAG.now[k] = x.no; }
+      for (const x of v.players) if (x.status === 'open' && x.no != null) { const k = 'p' + x.name; if (!(k in LAG.base)) LAG.base[k] = x.no; LAG.now[k] = x.no; } }
+    function lagOf(b) { const k = b.type === 'session' ? 's' + b.over : b.type === 'player' ? 'p' + b.name : null; return k && k in LAG.base && k in LAG.now ? Math.abs(LAG.now[k] - LAG.base[k]) : null; }
     for (const p of v.players) if (p.no == null) { const lp = lastPl[MID + '|' + p.name]; if (lp) Object.assign(p, { no: lp.no, yes: lp.yes, noRate: lp.noRate, yesRate: lp.yesRate }); }
     v.players.forEach(p => { if (p.no != null && p.status === 'open') lastPl[MID + '|' + p.name] = { no: p.no, yes: p.yes, noRate: p.noRate, yesRate: p.yesRate }; });
     for (const p of v.players) {
@@ -1643,7 +1671,7 @@ function crexMatchRows(docs, cps) {
         else if (side && PA.used >= 4 && agree >= 0.7 * PA.used && recOkP) { j.call = 'GOOD BET ' + side + ' ' + (side === 'YES' ? p.yes : p.no) + ' (not all-in: ' + agree + '/' + PA.used + ' checks)'; j.level = 'amber'; pb = { tier: 'good', type: 'player', label: p.name + ' runs', name: p.name, inn: st.inn, side, line: side === 'YES' ? p.yes : p.no, pk: st.pk }; }
         else if (side) { j.call = 'skip (' + agree + '/' + PA.used + ' checks ' + side + ')'; j.level = 'none'; }
         // his FULL history too (every innings in this format, all years), recent seasons weighted most — the right player found by matching his CREX scores (BKG vs PHKD Mendis)
-        let fullH = null; { const Bl = !testM && T.B && T.B[st.pk]; if (Bl) { const cand = Bl.p.map((nm, i) => [nm, i]).filter(([nm]) => nm.toLowerCase().split(' ').pop() === sur);
+        let fullH = null; { const Bl = !testM && T.B && T.B[st.pk]; if (Bl) { const cand0 = Bl.p.map((nm, i) => [nm, i]).filter(([nm]) => nm.toLowerCase().split(' ').pop() === sur), cand1 = cand0.filter(([nm]) => nm.trim()[0].toLowerCase() === ini0), cand = cand1.length ? cand1 : cand0;   // 1 Jan: Oliver Davies was given Joel Davies' innings
             const recentRuns = past.slice(0, 10).map(x => x.runs); let best = null, bs = 0, second = 0;
             for (const [nm, i] of cand) { const rs = Bl.r.filter(r => r[1] === i).sort((a, b) => b[0] - a[0]).slice(0, 15).map(r => r[6]); const sc = recentRuns.filter(x => rs.includes(x)).length; if (sc > bs) { second = bs; bs = sc; best = i; } else if (sc > second) second = sc; }
             if (best == null && cand.length === 1) best = cand[0][1];
@@ -1681,7 +1709,7 @@ function crexMatchRows(docs, cps) {
     // match winner: every combination from this position (+ target when chasing); back now if the price is too big, lock later
     if (v.odds.length === 2) {
       if (!pageTxt) pageTxt = venueOf(crexHtml) + ' ' + crexHtml.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-      const batO = v.odds.find(o => abbrMatch(st.team, o.team)) || v.odds.find(o => o.team.split(' ')[0].toLowerCase().startsWith(st.team.split('-')[0].toLowerCase().slice(0, 2))) || v.odds[0];
+      const batO = v.odds.find(o => norm(o.team).includes(norm(fullT))) || v.odds.find(o => abbrMatch(st.team, o.team)) || v.odds.find(o => o.team.split(' ')[0].toLowerCase().startsWith(st.team.split('-')[0].toLowerCase().slice(0, 2))) || v.odds[0];
       const othO = v.odds.find(o => o !== batO);
       // the long-priced side (2.50+): could its price halve soon? (back now, lock at half = +100% either way)
       const longO = [batO, othO].filter(o => o.back >= 2.5).sort((a, b) => b.back - a.back)[0];
@@ -1832,13 +1860,29 @@ function crexMatchRows(docs, cps) {
       rows.push({ bet: insane ? null : mb, lvl, html, key: 'm' + call, okey: 'm' });
       addLog([now, MID, st.inn, st.balls, st.runs, st.wkts, st.target, 'match', batO.team, batO.back, '', othO.back, '', '', '', '', WC && WC.med, call]);
     }
+    try { winnerRow(); } catch (e) { console.log('winner', e); }
+    // match winner, both sides named: what Vegas says, what history says, the chasing record here, and where to lock / get out
+    function winnerRow() {
+      if (v.odds.length !== 2 || matchInsane || v.odds.some(o => !(o.back > 1))) return; const last = isOD ? 300 : 120, left = last - st.balls;
+      const nT = norm(fullT), nO = norm(fullO), batO = v.odds.find(o => norm(o.team).includes(nT)) || (v.odds.find(o => norm(o.team).includes(nO)) ? v.odds.find(o => !norm(o.team).includes(nO)) : null) || v.odds.find(o => abbrMatch(st.team, o.team) && !abbrMatch(st.opp, o.team)); if (!batO) return; const othO = v.odds.find(o => o !== batO);
+      const sum = 1 / batO.back + 1 / othO.back, mB = 1 / batO.back / sum, W = st.pk ? winCheck(st, pageTxt, null) : null, hB = W && W.used.length >= 5 && W.med ? W.med : null;
+      const X = st.pk && T.P[st.pk] && T.P[st.pk].X; let ch = ''; if (X) { const vi = findVenue(X, pageTxt || ''); if (vi >= 0) { const k0 = venKey(X.v[vi]) || X.v[vi], mx = X.r.reduce((m, r) => Math.max(m, r[0]), 0), n = 6 + 2 * T.P[st.pk].cps.length, q = X.r.filter(r => r[4] === 2 && r[n] != null && r[0] > mx - 1095 && (venKey(X.v[r[3]]) || X.v[r[3]]) === k0); if (q.length >= 4) ch = ` · chasing sides won ${q.filter(r => r[n] === 1).length} of ${q.length} here (3 years)`; } }
+      const pick = hB == null ? null : hB - mB >= 0.05 ? [batO, hB, mB] : mB - hB >= 0.05 ? [othO, 1 - hB, 1 - mB] : null, P = x => Math.round(x * 100) + '%', notes = [];
+      const sh = [batO, othO].sort((a, b) => a.back - b.back);
+      if (sh[0].back <= 1.2 && left >= (isOD ? 150 : 60)) notes.push(`<b style="color:#fc6">${sh[0].team} ${sh[0].back} with ${left} balls left: if you have them, this is the time to lock</b>`);
+      if (sh[1].back >= 15 && left >= (isOD ? 60 : 24)) notes.push(`<b style="color:#fc6">BIG PRICE: ${sh[1].team} ${sh[1].back}, ${left} balls left. Most of these lose, so only a very small stake</b>`);
+      const pl = o => o.back < 1.4 ? `${o.team} at ${o.back}: price too short to gain from a lock` : `${o.team} at ${o.back}: lock at ${(o.back * 0.82).toFixed(2)}, out at ${(o.back * 1.44).toFixed(2)}`;
+      rows.push({ lvl: 'none', bet: null, key: 'uW', html: `<b>WINNER</b> ${batO.team} ${batO.back} (Vegas ${P(mB)}${hB != null ? ', history ' + P(hB) : ''}) · ${othO.team} ${othO.back} (Vegas ${P(1 - mB)}${hB != null ? ', history ' + P(1 - hB) : ''}) → <b>${pick ? 'no bet, leans ' + pick[0].team : 'no bet, price is about fair'}</b>${ch}${notes.length ? '<br>' + notes.join('<br>') : ''}${DSTY}if you take one side, for a 4 in 5 price move:<br>${pl(batO)}<br>${pl(othO)}<br>lock = put (your stake × your price ÷ price now) on the opposite, then both sides pay the same</div>` });
+    }
     try { const sb = JSON.parse(store('bets') || '[]'); if (sb.length >= bets.length) bets = sb; } catch (e) { }
     for (const r of rows) if (r.okey === 'm' && r.lvl === 'green' && !/LOCK NOW/.test(r.html)) { r.lvl = 'amber'; r.html = r.html.replace(/ALL-IN OK/g, 'GOOD BET (match odds: never all-in)'); if (r.bet) r.bet.tier = 'good'; }   // match winner / swing: value bets, not near-certain ones
     if (st.second) for (const r of rows) if (r.lvl === 'green') { r.lvl = 'amber'; r.html = r.html.replace(/ALL-IN OK/g, 'GOOD BET (no team data)'); if (r.bet) r.bet.tier = 'good'; }   // A-team: never all-in
     // ---- scoreboard: every ALL-IN OK call is recorded once and settled automatically ----
     // ALL-IN ONLY (30 Dec review: GOOD BET calls won 11, lost 22): a GOOD BET is shown as a lean and is not a bet
     // ...but they are still recorded as TEST calls (paper only), so we learn which of them beat Vegas; the TEST record is kept apart from ALL-IN
-    for (const r of rows) if (r.lvl === 'amber' && !/LOCK NOW/.test(r.html)) { r.lvl = 'test'; r.html = r.html.replace(/GOOD BET( BACK)?/g, 'TEST call (paper, not a bet)'); if (r.bet) r.bet.tier = 'test'; }
+    // 1 Jan, tested on 1,928 real old lines (CREX): calls under 85% won about half, 85%+ won 26 of 41. So a session call at 85%+ is shown as a GOOD BET again; the rest is practice and is not shown as a call
+    for (const r of rows) if (r.lvl === 'amber' && r.bet && r.bet.type === 'session' && r.bet.p >= 0.85 && !st.second) r.bet.tier = 'good2';
+    for (const r of rows) if (r.lvl === 'amber' && !(r.bet && r.bet.tier === 'good2') && !/LOCK NOW/.test(r.html)) { r.lvl = 'test'; r.html = r.html.replace(/GOOD BET( BACK)?/g, 'TEST call (paper, not a bet)'); if (r.bet) r.bet.tier = 'test'; }
     // never both sides of one player or one session in the same match (O Davies NO 22 and YES 37, 15 Dec: both lost)
     for (const r of rows) if (r.bet && r.bet.side) { const o = bets.find(x => x.mid === MID && x.type === r.bet.type && x.label === r.bet.label && x.inn === r.bet.inn && x.side && x.side !== r.bet.side && !/^(early|risky|death|lock)$/.test(r.bet.tier || '') && !/^(early|risky|death|lock)$/.test(x.tier || '') && !voidBet(x));   // the user's NO-early then YES-after-a-wicket pair is meant to have both sides
       if (o) { r.bet = null; r.lvl = 'none'; r.html = r.html.replace(/TEST call \(paper, not a bet\)|ALL-IN OK/, `no new call (already ${o.side} ${o.line}); now leaning`); } }
@@ -1852,13 +1896,15 @@ function crexMatchRows(docs, cps) {
       const vi = X ? findVenue(X, pageTxt) : -1, mx = X ? X.r.reduce((m, x) => Math.max(m, x[0]), 0) : 0, bi = X ? findTeam(X, st.team) : -1, li = X ? 5 + L.cps.length : 0, sea = X && bi >= 0 ? X.r.filter(x => x[1] === bi && x[0] > today - 90 && x[li] != null).length : 0;
       const vT = (v.teams || []).length >= 2 ? v.teams : v.odds.map(o => o.team);
       for (const r of todo) { const b = r.bet, sl = b.type === 'session' ? v.sessions.find(x => String(x.over) === String(b.over) && !(x.inns && x.inns !== st.inn) && !(x.team && !isBat(x.team))) : null, pl = b.type === 'player' ? v.players.find(x => samePl(x.name, b.name)) : null, bt = b.type === 'player' ? (st.batters || []).find(x => samePl(x.name, b.name)) : null, fk = b.type === 'player' ? Object.keys(form).find(k => samePl(k, b.name)) : null;
-        const C = betCheck({ bet: b, st, vTeams: vT, vWomen: !!v.women, crexTeams, strip, age, v2: V2[key], line: sl ? { status: sl.status, no: sl.no, yes: sl.yes, cur: st.runs } : pl ? { status: pl.status, no: pl.no, yes: pl.yes, cur: bt ? bt.runs : -1 } : null, batter: bt, venue: vi >= 0, days: mx ? today - mx : 999, hist: X ? X.r.length : (st.own ? 80 : 0), season: sea, form: fk && form[fk] && form[fk].form ? form[fk].form.length : 0, bowl: { list: !!(w && w.hist), xi: !!(w && w.xi) } });
+        const C = betCheck({ bet: b, st, vTeams: vT, vWomen: !!v.women, crexTeams, strip, age, v2: V2[key], line: sl ? { status: sl.status, no: sl.no, yes: sl.yes, cur: st.runs } : pl ? { status: pl.status, no: pl.no, yes: pl.yes, cur: bt ? bt.runs : -1 } : null, batter: bt, lag: lagOf(b), venue: vi >= 0, days: mx ? today - mx : 999, hist: X ? X.r.length : (st.own ? 80 : 0), season: sea, form: fk && form[fk] && form[fk].form ? form[fk].form.length : 0, bowl: { list: !!(w && w.hist), xi: !!(w && w.xi) } });
         const lst = C.must.concat(C.look).map(x => `${x.ok ? '✅' : x.ok == null ? '⏳' : '❌'} ${x.n}${x.ok ? '' : ': ' + x.why}`).join('<br>');
+        if (C.hold && !/^(all-in|good2)$/.test(b.tier || 'all-in')) { r.bet = null; r.lvl = 'none'; continue; }   // practice calls: not recorded, nothing to show
         if (C.hold) { r.bet = null; r.lvl = 'none'; r.html = `<b style="color:#f96">${C.wait ? '⏳ CHECKING, no bet yet' : '✋ HOLD, no bet'}: ${C.bad.map(x => x.why).join('; ')}</b><br><span style="color:#888">${r.html.replace(/ALL-IN OK|GOOD BET|TEST call \(paper, not a bet\)|LAST-OVERS call \(paper\)|LOCK CHANCE \(paper\)/g, 'would be')}</span>`; }
         else { b.chk = `${C.done}/${C.all}${C.miss.length ? ' missing: ' + C.miss.map(x => x.n).join(', ') : ''}`; const tag = C.miss.length ? `<span style="color:#fc6">☑ checked ${C.done} of ${C.all}, NOT checked: ${C.miss.map(x => x.n).join(', ')}</span>` : `<span style="color:#5d5">✅ all ${C.all} checks done</span>`;
           r.html = r.html.includes(DSTY) ? r.html.replace(DSTY, `<br>${tag}${DSTY}${lst}<br>`) : `${r.html}<br>${tag}${DSTY}${lst}</div>`; } }
     }
     for (const r of rows) if (r.bet) { const b = r.bet, k = [MID, b.type, b.label, b.side || '', b.tier || 'all-in'].join('|');  // one call per line per match (the first one)
+      { const o = bets.find(x => x.k === k); if (o && !o.res && b.line && Date.now() - (SEEN[k] || 0) > 2500) { SEEN[k] = Date.now(); const m = o.more || (o.more = []), last = m.length ? m[m.length - 1].line : o.line; if (last !== b.line && m.length < 40) { m.push({ line: b.line, t: now, s: `${st.runs}/${st.wkts} (${Math.floor(st.balls / 6)}.${st.balls % 6})`, p: b.p }); saveBets(); } } ALIVE[k] = { at: Date.now(), line: b.line }; }
       if (!bets.some(x => x.k === k)) { bets.push(Object.assign({ k, mid: MID, crex: store('crex_' + MID) || '', t: now, balls: st.balls, runs: st.runs, wkts: st.wkts, res: null }, b)); saveBets(); } }
     for (const b of bets) { if (b.mid !== MID || b.res) continue;
       if (b.type === 'session' && st.inn === b.inn && st.balls >= b.e) { const h = scoreHist.find(x => x.balls >= b.e && x.balls <= b.e + 1) || (st.balls <= b.e + 1 ? { runs: st.runs } : null);
@@ -1874,16 +1920,27 @@ function crexMatchRows(docs, cps) {
         const wm = tt.match(/([A-Z][A-Za-z .'-]{2,40}?) won by/); if (!b.res && wm) { b.final = wm[1].trim() + ' won'; b.res = (abbrMatch(wm[1], b.team) || norm(b.team).includes(norm(wm[1]).split(' ')[0])) ? 'won' : 'lost'; } }
       if (b.res) saveBets(); }
     { const tl = t => { const x = bets.filter(b => !voidBet(b) && (b.tier || 'all-in') === t), d = x.filter(b => b.res === 'won' || b.res === 'lost'), w = d.filter(b => b.res === 'won').length; return `won ${w}, lost ${d.length - w}${x.length - d.length ? ', open ' + (x.length - d.length) : ''}`; };
-      $('cb_tally').innerHTML = bets.length ? `<b><span style="color:#5d5">ALL-IN</span>: ${tl('all-in')} · <span style="color:#dc3">GOOD BET (old)</span>: ${tl('good')} · <span style="color:#9cf">TEST (paper)</span>: ${tl('test')}<br><span style="color:#fc9">YOUR RULES (paper)</span> good bet (early): ${tl('early')} · risky (no bet): ${tl('risky')} · last overs: ${tl('death')} · lock: ${tl('lock').replace(', lost 0', '')} both, ${bets.filter(b => b.tier === 'lock' && b.res === 'level').length} level</b>` : 'ALL-IN / TEST calls: none yet'; }
+      $('cb_tally').innerHTML = `<b><span style="color:#5d5">ALL-IN</span>: ${tl('all-in')} · <span style="color:#dc3">GOOD BET</span>: ${tl('good2')}</b><div style="color:#777;font-size:11px">practice only, not bets: ${tl('test')} · early ${tl('early')}</div>`; }
+    callsBox();
+    // every ALL-IN / GOOD BET of this match stays here until it is settled (1 Jan: calls appeared and vanished)
+    function callsBox() { const el = $('cb_calls'); if (!el) return; const mine = bets.filter(b => b.mid === MID && /^(all-in|good2)$/.test(b.tier || 'all-in') && !voidBet(b)).slice(-8).reverse(), hm = t => { try { return new Date(t).toLocaleTimeString('en-GB').slice(0, 5); } catch (e) { return ''; } };
+      el.innerHTML = '<b style="color:#8f8">CALLS</b> ' + (mine.length ? mine.map(b => { const a = ALIVE[b.k], age = a ? Date.now() - a.at : 9e9, cur = rows.find(r => r.key === (b.type === 'session' ? 's' + b.over : 'p' + b.name)), say = cur ? ((cur.html.match(/→ <b>([^<]{3,60})/) || [])[1] || '') : '';
+        const st1 = b.res === 'won' ? `<span style="color:#6e6">✅ WON (${b.final})</span>` : b.res === 'lost' ? `<span style="color:#f88">❌ LOST (${b.final})</span>` : b.res ? b.res : age < 12000 ? `<span style="color:#6e6">STILL GOOD${a.line !== b.line ? ', line now ' + a.line : ''}</span>` : age < 75000 ? '<span style="color:#fc6">ball running or line closed, wait</span>' : `<span style="color:#f99">TOO LATE${say ? ': bot now says ' + say : ': the line has moved or closed'}</span>`;
+        return `<div style="border-top:1px solid #2a2a2a;padding:2px 0"><b>${b.tier === 'good2' ? 'GOOD BET' : 'ALL-IN'} ${b.label} ${b.side || ''} ${b.line || (b.odds ? '@ ' + b.odds : '')}</b> <small style="color:#999">${hm(b.t)} ${b.state || ''}${b.more && b.more.length ? ' · later also at ' + b.more.slice(-4).map(m => m.line).join(', ') : ''}</small><br>${st1}</div>`; }).join('') : '<span style="color:#999">none in this match yet</span>'); }
+    // practice calls are saved but shown as what they are
+    for (let n = rows.length - 1; n >= 0; n--) { const r = rows[n]; if (r.key === 'uE' && r.lvl !== 'green') { rows.splice(n, 1); continue; } if (r.key === 'uD' || r.okey === 'm' && r.lvl !== 'green') { r.lvl = 'none'; r.low = 1; }
+      if (r.lvl === 'test' && r.key !== 'uL') r.lvl = 'none';
+      r.html = r.html.replace(/TEST call \(paper, not a bet\)/g, 'no bet, leans').replace(/LAST-OVERS call \(paper\)/g, 'no bet, leans').replace(/<b>LOCK CHANCE \(paper\)<\/b>: you have/g, '<b>LOCK</b>: if you have').replace(/→ <b>skip ?/g, '→ <b>no bet ');
+      if (r.lvl === 'none') r.html = r.html.replace(/<br><span style="color:#(?:5d5|fc6)">[✅☑][^<]*<\/span>/, '').replace(/(no bet, leans (?:NO|YES) \d+) · \d+%/, '$1'); }
     { const sa = GM_getValue('sync_at'), se = GM_getValue('sync_err');
       $('cb_sync').textContent = 'sync PC + phone: ' + (se ? se : sa ? 'on, last ' + Math.round((Date.now() - sa) / 60e3) + ' min ago' : 'starting…'); }
-    rows.sort((a, b) => (b.lvl === 'green') - (a.lvl === 'green') || (b.lvl === 'amber') - (a.lvl === 'amber'));
+    { const ord = r => r.lvl === 'green' ? 0 : r.lvl === 'amber' ? 1 : r.key === 'uL' ? 2 : r.key === 'uG' ? 3 : /^s\d/.test(r.key || '') ? 4 : /^p/.test(r.key || '') ? 5 : r.key === 'uW' ? 6 : r.low ? 9 : 8; rows.forEach((r, i) => { r.ix = i; }); rows.sort((a, b) => ord(a) - ord(b) || a.ix - b.ix); }
     // compact: one line per bet; the long check lists stay hidden until you tap that line
     { const top = rows.find(r => r.lvl === 'green') || rows.find(r => r.lvl === 'amber'), mi = $('cb_mini');
       if (mi) { mi.textContent = top ? (top.lvl === 'green' ? '🟢 ALL-IN ' : '🟡 GOOD ') + top.html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').slice(0, 60) : 'no bet now'; mi.style.color = top ? (top.lvl === 'green' ? '#5d5' : '#fc6') : '#888'; } }
     $('cb_out').innerHTML = rows.map(r => { const ok = r.okey || r.key, op = openRows.has(ok), hasD = r.html.includes(DSTY);
       return `<div data-k="${ok.replace(/"/g, '')}" style="cursor:${hasD ? 'pointer' : 'default'};padding:3px 4px;margin:2px 0;border-radius:4px;background:${color(r.lvl)}">${hasD ? (op ? '▾ ' : '▸ ') : ''}${r.html.split(DSTY).join(`<div class="cbd" style="display:${op ? 'block' : 'none'};color:#aaa;font-size:11px;margin:2px 0 0 8px">`)}</div>`; }).join('') +
-      '<div style="color:#888;margin-top:4px">Edges use history + momentum + season input. Always sanity-check live hitters, bowlers left and power surge.</div>';
+      '<div style="color:#888;margin-top:4px">"Leans" are not bets: on 1,928 real old lines they won about half the time. Only ALL-IN and GOOD BET are calls.</div>';
     if (rows.some(r => r.lvl === 'green')) beep(rows.find(r => r.lvl === 'green').key);
     // share this tab's green calls with the other match tabs
     { const g = rows.filter(r => r.lvl === 'green' && /ALL-IN OK|LOCK NOW/.test(r.html)).map(r => r.html.replace(/<div[\s\S]*$/, '').replace(/<[^>]+>/g, '').slice(0, 140));
