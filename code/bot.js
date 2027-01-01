@@ -587,6 +587,13 @@ function winCheck(st, pageText, opt) {
 function lockPlan(entry, fair) { if (!(entry > 1 && fair > 1 && fair < entry)) return null; return { at: +fair.toFixed(2), layStake: entry / fair, profit: entry / fair - 1 }; }
 
 // ===== batter run line: from his current score, how often did he go on to the line — every combination =====
+// Vegas sometimes names a batter's line with one word only ("Lachlan Runs" = Lachlan Shaw, 1 Jan): give it his full CREX name when that word is the first name or surname of exactly one batter at the crease; mem keeps the link while the page shows other names
+function fullNames(players, batters, mem, mid) {
+  const w = x => String(x || '').toLowerCase().trim().split(/\s+/);
+  for (const p of players) { const one = w(p.name); if (one.length !== 1 || one[0].length < 3) continue; const k = mid + '|' + one[0];
+    const hit = (batters || []).filter(b => { const a = w(b.name); return a.length > 1 && (a[0] === one[0] || a[a.length - 1] === one[0]); }); if (hit.length === 1) mem[k] = hit[0].name; else if (hit.length) continue;
+    const n = mem[k], a = w(n); if (n && !players.some(q => { const c = w(q.name); return q !== p && c.length > 1 && c[c.length - 1] === a[a.length - 1] && c[0][0] === a[0][0]; })) p.name = n; }
+  return players; }
 function findPlayer(Bl, name, teamIdx) {
   const parts = name.trim().split(/\s+/), sur = parts[parts.length - 1].toLowerCase(), ini = parts[0][0].toLowerCase();
   const cands = Bl.p.map((p, i) => [p, i]).filter(([p]) => p.toLowerCase().split(' ').pop() === sur);
@@ -1145,7 +1152,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.54', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.55', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1398,7 +1405,7 @@ function crexMatchRows(docs, cps) {
 
   $('cb_out').onclick = e => { let el = e.target; while (el && el !== $('cb_out') && !(el.dataset && el.dataset.k)) el = el.parentNode; if (!el || !el.dataset || !el.dataset.k) return; const k = el.dataset.k; openRows.has(k) ? openRows.delete(k) : openRows.add(k); el.querySelectorAll('.cbd').forEach(d => d.style.display = openRows.has(k) ? 'block' : 'none'); };
   const v0over20 = () => /\b(2[5-9]|[3-5]\d) Over\b/i.test(bodyText().slice(0, 20000));
-  const lastPl = {};
+  const lastPl = {}, nameMem = {};
   let matchInsane = false, lastSS = null, sessEv = null; const sessPrev = {}; let sessMoves = []; try { sessMoves = JSON.parse(store('sessMoves') || '[]'); } catch (e) { }
   function showHub() { let hub = {}; try { hub = JSON.parse(GM_getValue('hub') || '{}'); } catch (e) { }
     const other = Object.entries(hub).filter(([k, h]) => k !== MID && h.calls && h.calls.length && Date.now() - h.t < 90000);
@@ -1599,6 +1606,7 @@ function crexMatchRows(docs, cps) {
         const n = op.filter(b => b.side === 'NO').sort((a, b) => b.line - a.line)[0], y = op.filter(b => b.side === 'YES').sort((a, b) => a.line - b.line)[0], lo = n && n.line - s.yes >= gap ? s.yes : y && s.no - y.line >= gap ? y.line : null, hi = lo == null ? null : n && lo === s.yes ? n.line : s.no;
         if (lo != null) rows.push({ lvl: 'test', bet: mk('lock', 'BOTH', lo, null, { hi, label: `${st.team} ${last} ov lock` }), key: 'uL', html: `<b>LOCK CHANCE (paper)</b>: ${lo === s.yes ? `you have NO ${hi}, now YES ${lo}` : `you have YES ${lo}, now NO ${hi}`} → <b>${lo} to ${hi - 1} wins both</b>, anything else is about level with equal stakes` }); }
     }
+    fullNames(v.players, st.batters, nameMem, MID);
     for (const p of v.players) if (p.no == null) { const lp = lastPl[MID + '|' + p.name]; if (lp) Object.assign(p, { no: lp.no, yes: lp.yes, noRate: lp.noRate, yesRate: lp.yesRate }); }
     v.players.forEach(p => { if (p.no != null && p.status === 'open') lastPl[MID + '|' + p.name] = { no: p.no, yes: p.yes, noRate: p.noRate, yesRate: p.yesRate }; });
     for (const p of v.players) {
