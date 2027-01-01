@@ -143,6 +143,11 @@ function parseVegas(text, title) {
   const reO2 = /([A-Z][A-Za-z.' -]+?) (?:(\d+) Overs? )?Team Total Runs Over\/Under (\d+(?:\.\d+)?) Over (\d+(?:\.\d+)?) Under (\d+(?:\.\d+)?)/g;
   while ((m = reO2.exec(t))) { const nm = strip(m[1].replace(/^.*\b(?:Over|Under|Odd|Even|Winner|Draw)\s+/, '')), ln = Math.ceil(+m[3]);
     sessions.push({ status: 'open', no: ln, yes: ln, noRate: rate.no(+m[5]), yesRate: rate.yes(+m[4]), prem: true, over: m[2] ? +m[2] : 'full', team: nm.slice(0, 4).toUpperCase(), teamName: nm }); }
+  // 1 Jan (Lucky Sports page): the 6, 10 and later-over totals were all read as the innings total (54, 86, 119 and 179 all "20 ov"), so YES 54 looked 100% sure.
+  // One side has one line for the same overs. Innings total: only the biggest stays. Same over with lines far apart: none is trusted.
+  { const g = {}; sessions.forEach(x => (g[[x.over, norm(x.teamName || x.team), x.inns || ''].join('|')] = g[[x.over, norm(x.teamName || x.team), x.inns || ''].join('|')] || []).push(x));
+    for (const k in g) { const v = g[k], hi = Math.max(...v.map(x => x.no)), lo = Math.min(...v.map(x => x.no)); if (v.length < 2 || hi - lo <= 8) continue;
+      for (const x of v) if (x.over !== 'full' || hi - x.no > 8) sessions.splice(sessions.indexOf(x), 1); } }
   const odds = [];
   if (mw) odds.push({ team: premTeams[0], back: +mw[2], lay: +mw[2] }, { team: premTeams[1], back: +mw[4], lay: +mw[4] });
   let teams = (title || '').split(/\s+v\s+/).map(s => s.trim()).filter(Boolean);
@@ -778,6 +783,7 @@ function crexMatchRows(docs, cps) {
     M('score is live', c.age <= 45e3, `score is ${Math.round(c.age / 1000)} seconds old`);
     M('score confirmed by ball-by-ball', c.v2 && c.v2.ok && Date.now() - c.v2.ok < 45e3 ? c.v2.inn === st.inn && c.v2.wkts === st.wkts && Math.abs(c.v2.runs - st.runs) <= 7 : null, c.v2 && c.v2.ok ? `page ${st.runs}/${st.wkts}, ball-by-ball ${c.v2.runs}/${c.v2.wkts}` : 'waiting for the second score');
     if (!c.line) { if (b.type !== 'match') M('Vegas line open and sensible', false, 'the line is no longer on the page'); } else M('Vegas line open and sensible', c.line.status === 'open' && c.line.yes >= c.line.no && c.line.yes - c.line.no <= 8 && c.line.no > c.line.cur, c.line.status !== 'open' ? 'line is ' + c.line.status : `line ${c.line.no}/${c.line.yes} looks wrong`);
+    if (b.type === 'session' && b.side !== 'BOTH' && b.p != null && b.e != null && b.e - st.balls >= 30) M('line fits the overs left', b.p < 0.97, `${b.side} ${b.line} looks ${Math.round(b.p * 100)}% sure with ${Math.round((b.e - st.balls) / 6)} overs left, so the line was probably read wrongly`);
     if (b.type === 'player') M("batter's own score is live", !st.fb, 'the page with his score is late');
     if (b.type === 'player') M('batter is at the crease', !!c.batter, `${b.name} is not batting now`);
     M('match history found', c.hist >= 80, `only ${c.hist} past innings`);
@@ -1152,7 +1158,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.55', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.56', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
