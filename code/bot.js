@@ -1145,7 +1145,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.53', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.54', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
@@ -1232,7 +1232,7 @@ function crexMatchRows(docs, cps) {
       if (ahead(old, n)) return; const isNew = ahead(n, old), late = Date.now() - pageAt2 > 15000; if (!isNew) { scoreHist.push({ t: Date.now(), balls: old.balls, runs: old.runs, wkts: old.wkts }); if (scoreHist.length > 400) scoreHist.shift(); return; }
       if (SV.seen !== n.inn + ':' + n.balls + ':' + n.runs + ':' + n.wkts) { SV.seen = n.inn + ':' + n.balls + ':' + n.runs + ':' + n.wkts; SV.first = Date.now(); if (!late) return; }   // give the page (it also names the batters) one more read first
       if (!late && Date.now() - SV.first < 9000) return;
-      const st = Object.assign({}, old, { runs: n.runs, wkts: n.wkts, balls: n.balls, inn: n.inn, fb: 1 }); if (n.inn !== old.inn) { const full = Object.values(teamKeys(crexHtml)).find(x => abbrMatch(old.team, x) && norm(x) !== norm(old.opp)); Object.assign(st, { target: n.target, team: old.opp, opp: full || old.team, batters: [] }); }   // innings changed: the sides swap else if (n.wkts !== old.wkts) st.batters = [];
+      const st = Object.assign({}, old, { runs: n.runs, wkts: n.wkts, balls: n.balls, inn: n.inn, fb: 1 }); if (n.inn !== old.inn) { const full = Object.values(teamKeys(crexHtml)).find(x => abbrMatch(old.team, x) && norm(x) !== norm(old.opp)); Object.assign(st, { target: n.target, team: old.opp, opp: full || old.team, batters: [] }); } else if (n.wkts !== old.wkts) st.batters = [];   // innings changed: the sides swap; wicket: who is in is not known until the page is read again, so the out batter is never shown as batting
       crexState = st; scoreHist.push({ t: Date.now(), balls: st.balls, runs: st.runs, wkts: st.wkts }); if (scoreHist.length > 400) scoreHist.shift();
     } catch (e) { SV.err = String(e && e.message || e); } finally { SV.busy = 0; } }
   const gxLive = url => new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url, live: 1, onload: x => res(x.responseText), onerror: rej, ontimeout: rej, timeout: 9000 }));
@@ -1735,7 +1735,7 @@ function crexMatchRows(docs, cps) {
           const wb = st.wkts <= 3 ? '0-3 down' : st.wkts <= 5 ? '4-5 down' : st.wkts <= 7 ? '6-7 down' : '8-9 down';
           let who = null;
           if (type === 'wicket') { // who got out: set batter, new batter or a bowler/tail-ender
-            const curN = (st.batters || []).map(b => b.name.toLowerCase()), out = (prevS.batters || []).find(b => !curN.includes(b.name.toLowerCase()));
+            const curN = (st.batters || []).map(b => b.name.toLowerCase()), out = curN.length && (prevS.batters || []).find(b => !curN.includes(b.name.toLowerCase()));
             const role = out ? batterRole(st, out.name) : null;
             who = out ? (out.runs >= 25 || out.balls >= 18 ? 'set batter' : role === 'tail' ? 'tail-ender' : 'new batter') : null;
             if (out) who += ` (${out.name} ${out.runs})`;
