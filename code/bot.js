@@ -193,7 +193,8 @@ function parseVegas(text, title) {
 
 function parseCrexTitle(title) {
   // "BH-W 38-1 (5.5) (Georgia Redmayne 7(6), Grace Harris 19(16)) vs Perth Scorchers Women 161-8 ((20.0)) ..."
-  const m = title.match(/^(.+?) (\d+)-(\d+) \((\d+)\.(\d)\)(?: \((.*?)\))? vs (.+?)(?: (\d+)(?:-(\d+))? \(\((\d+)\.(\d)\)\))? \d*\w*[- ]?(?:Match|T20I?|ODI|T10|Final|Semi[- ]?Final|Qualifier|Eliminator|Unofficial|Warm)/i);
+  const m = title.match(/^(.+?) (\d+)-(\d+) \((\d+)\.(\d)\)(?: \((.*?)\))? vs (.+?)(?: (\d+)(?:-(\d+))? \(\((\d+)\.(\d)\)\))? \d*\w*[- ]?(?:Match|T20I?|ODI|T10|Final|Semi[- ]?Final|Qualifier|Eliminator|Unofficial|Warm)/i)
+    || title.match(/^(.+?) (\d+)-(\d+) \((\d+)\.(\d)\)(?: \((.*?)\))? vs (.+?)(?: (\d+)(?:-(\d+))? \(\((\d+)\.(\d)\)\))?(?= \d+(?:st|nd|rd|th)\b(?! XI)| (?:Pre[- ]?|Super[- ]?|Quarter|Qtr|Play[- ]?Off|Knock[- ]?Out|Challenger|Only|Third)| *\|)/i);   // any other stage name CREX uses (2nd-Qtr-Final, 3rd-Place, Play-Off, Super 4...)
   if (!m) return null;
   const balls = (+m[4]) * 6 + (+m[5]);
   const batters = [];
@@ -1162,7 +1163,7 @@ function crexMatchRows(docs, cps) {
     const csv = cols.join(',') + '\n' + bets.map(b => cols.map(c => b[c] == null ? '' : String(b[c]).replace(/,/g, ';')).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'cricket_bot_calls_' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove(); };
   // GitHub can hand out the new version number with the old code: if this code's number is not the saved one, forget the saved number so the next load downloads again
-  { const CODE_V = '11.57', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
+  { const CODE_V = '11.58', sv = (GM_getValue('botcode_ver') || '').split('-')[0]; if (sv && sv !== CODE_V) GM_setValue('botcode_ver', ''); }
   // self-update: every 5 min check GitHub; when a newer bot is published and nobody has touched this tab for 2 min, reload it (no F5 needed)
   { let li = Date.now(); for (const ev of ['mousedown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { li = Date.now(); }, true);
     setInterval(() => { GM_xmlhttpRequest({ method: 'GET', url: 'https://raw.githubusercontent.com/mskiran0001/cricket-bot/main/code/version.txt?t=' + Date.now(), timeout: 20000,
